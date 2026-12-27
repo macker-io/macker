@@ -25,7 +25,7 @@ extension EngineManager {
         changes: [EngineFSChange]
     ) async throws -> String {
         let parent = try await resolveContainerImage(container)
-        let platform = await Self.preferredPlatform(for: parent)
+        let platform = try Self.containerPlatform(container.imagePlatform)
         let manifest = try await parent.manifest(for: platform)
         let configBlob = try await parent.getContent(digest: manifest.config.digest)
         var imageFile: CommitImageFile = try configBlob.decode()

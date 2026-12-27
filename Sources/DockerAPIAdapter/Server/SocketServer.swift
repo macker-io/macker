@@ -53,11 +53,19 @@ public final class SocketServer: @unchecked Sendable {
                 }
             }
 
+        let socketDir = URL(fileURLWithPath: socketPath).deletingLastPathComponent().path
+        if !FileManager.default.fileExists(atPath: socketDir) {
+            try FileManager.default.createDirectory(
+                atPath: socketDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+            )
+        }
         let channel = try await bootstrap.bind(unixDomainSocketPath: socketPath).get()
         boundChannel.withLockUnchecked { $0 = channel }
 
         try FileManager.default.setAttributes(
-            [.posixPermissions: NSNumber(value: Int16(0o660))],
+            [.posixPermissions: NSNumber(value: Int16(0o600))],
             ofItemAtPath: socketPath
         )
         logger.info("listening on unix://\(socketPath)")

@@ -1,5 +1,6 @@
 import Containerization
 import ContainerizationExtras
+import Darwin
 import Foundation
 
 /// Docker-shaped networks on MicroVMs.
@@ -11,6 +12,147 @@ extension EngineManager {
     static let builtinNoneName = "none"
     static let defaultBridgeSubnet = "172.17.0.0/16"
     static let defaultHostSubnet = "172.19.0.0/16"
+
+    public func defaultBridgeSettings() throws -> DefaultBridgeSettings {
+        let bridge = try resolveNetwork(Self.builtinBridgeName)
+        return DefaultBridgeSettings(
+            subnet: bridge.subnet, gateway: bridge.gateway, ipv6Enabled: bridge.enableIPv6,
+            subnet6: bridge.subnet6, gateway6: bridge.gateway6,
+            pendingSubnet: bridge.pendingIPv4Subnet, pendingError: pendingBridgeError
+        )
+    }
+
+    /// A nil subnet cancels the pending change; it never changes the active network.
+    public func saveDefaultBridgeSubnet(_ subnet: String?) throws -> DefaultBridgeSettings {
+        var bridge = try resolveNetwork(Self.builtinBridgeName)
+        if let subnet {
+            guard containerNetworkTransitions == 0, startTasks.isEmpty else {
+                throw EngineError.conflict("A container network transition is in progress. Try again when it finishes.")
+            }
+            try Self.requireUnusedBridge(bridge, containers: containers)
+            guard subnet != bridge.subnet else {
+                throw EngineError.invalidArgument("That is already the active IPv4 subnet. Use Cancel Pending Change to discard a pending subnet.")
+            }
+            _ = try Self.updatedBridge(bridge, subnet: subnet, networks: networks)
+        } else if bridge.pendingIPv4Subnet == nil {
+            return try defaultBridgeSettings()
+        }
+        bridge.pendingIPv4Subnet = subnet
+        try persistNetwork(bridge)
+        networks[bridge.id] = bridge
+        pendingBridgeError = nil
+        return try defaultBridgeSettings()
+    }
+
+    static func applyPendingBridge(
+        into networks: inout [String: EngineNetwork], containers: [String: EngineContainer], root: URL
+    ) -> String? {
+        guard let bridge = networks.values.first(where: { $0.builtin && $0.name == builtinBridgeName }),
+            let subnet = bridge.pendingIPv4Subnet
+        else { return nil }
+        do {
+            try requireUnusedBridge(bridge, containers: containers)
+            let updated = try updatedBridge(bridge, subnet: subnet, networks: networks)
+            try writeNetwork(updated, to: root)
+            networks[bridge.id] = updated
+            return nil
+        } catch {
+            // Keep the active network if startup finds a conflict or cannot persist the promotion.
+            return error.localizedDescription
+        }
+    }
+
+    private static func requireUnusedBridge(_ bridge: EngineNetwork, containers: [String: EngineContainer]) throws {
+        guard !containers.values.contains(where: { container in
+            container.endpoints.contains { $0.networkID == bridge.id || $0.networkName == builtinBridgeName }
+                || container.endpoints.isEmpty && ["", "default", builtinBridgeName, bridge.id].contains(container.networkMode)
+        }) else {
+            throw EngineError.conflict("The default bridge has attached containers (including stopped containers). Disconnect them before changing its IPv4 subnet.")
+        }
+    }
+
+    private static func updatedBridge(
+        _ bridge: EngineNetwork, subnet: String, networks: [String: EngineNetwork]
+    ) throws -> EngineNetwork {
+        guard let cidr = try? CIDRv4(subnet), "\(cidr.lower)/\(cidr.prefix.length)" == subnet else {
+            throw EngineError.invalidArgument("Enter a canonical IPv4 network CIDR, such as 172.28.0.0/16 (no host bits).")
+        }
+        guard cidr.prefix.length <= 30 else {
+            throw EngineError.invalidArgument("The subnet must have room for a gateway and at least one container address (/30 or larger).")
+        }
+        // Limit this host-routed bridge to private unicast address space.
+        guard try ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"].contains(where: { raw in
+            let block = try CIDRv4(raw)
+            return block.contains(cidr.lower) && block.contains(cidr.upper)
+        }) else {
+            throw EngineError.invalidArgument("The default bridge must be entirely inside a private IPv4 range (RFC 1918).")
+        }
+        // Default Apple vmnet shared NAT and K3s pod/service ranges.
+        for raw in ["192.168.64.0/24", "10.42.0.0/16", "10.43.0.0/16"] where try ipv4Overlap(cidr, raw) {
+            throw EngineError.invalidArgument("Subnet \(subnet) overlaps reserved range \(raw).")
+        }
+        for network in networks.values where network.id != bridge.id && !network.subnet.isEmpty {
+            if try ipv4Overlap(cidr, network.subnet) {
+                throw EngineError.invalidArgument("Subnet \(subnet) overlaps network \(network.name) (\(network.subnet)).")
+            }
+        }
+        try requireNoConnectedHostOverlap(cidr)
+        // Never silently discard or migrate any existing IPAM reservations.
+        guard bridge.ipRange.isEmpty, bridge.auxiliaryAddresses.isEmpty else {
+            throw EngineError.conflict("The default bridge has custom IPv4 IPAM reservations and cannot be changed here.")
+        }
+        var updated = bridge
+        updated.subnet = subnet
+        updated.gateway = try resolvedGateway(nil, subnet: cidr)
+        updated.pendingIPv4Subnet = nil
+        var ipam = try NetworkIPAM(network: updated)
+        _ = try ipam.allocate(id: "validation")
+        return updated
+    }
+
+    private static func ipv4Overlap(_ candidate: CIDRv4, _ raw: String) throws -> Bool {
+        let existing = try CIDRv4(raw)
+        return existing.contains(candidate.lower) || candidate.contains(existing.lower)
+    }
+
+    /// Avoid taking over a directly connected Mac subnet (including live vmnet interfaces).
+    /// This is rechecked at startup because the Mac may have joined another network.
+    private static func requireNoConnectedHostOverlap(_ candidate: CIDRv4) throws {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0 else {
+            throw EngineError.runtimeUnavailable("Could not check the Mac's IPv4 interfaces. Try again.")
+        }
+        defer { freeifaddrs(interfaces) }
+        var next = interfaces
+        while let current = next {
+            let interface = current.pointee
+            next = interface.ifa_next
+            guard interface.ifa_flags & UInt32(IFF_UP) != 0,
+                let address = interface.ifa_addr, address.pointee.sa_family == AF_INET,
+                let netmask = interface.ifa_netmask
+            else { continue }
+            let ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
+            // Darwin can omit trailing zero bytes from the mask sockaddr.
+            let offset = MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!
+            let rawMask = UnsafeRawBufferPointer(start: netmask, count: Int(netmask.pointee.sa_len))
+            let mask = (offset..<(offset + 4)).reduce(UInt32(0)) { value, index in
+                (value << 8) | (index < rawMask.count ? UInt32(rawMask[index]) : 0)
+            }
+            guard mask != 0 else { continue }
+            if candidate.lower.value <= (ip | ~mask), (ip & mask) <= candidate.upper.value {
+                let name = String(cString: interface.ifa_name)
+                throw EngineError.invalidArgument("Subnet \(candidate) overlaps a directly connected Mac network on \(name).")
+            }
+        }
+    }
+
+    private func requireAttachable(_ network: EngineNetwork) throws {
+        guard network.pendingIPv4Subnet == nil else {
+            throw EngineError.conflict("The default bridge has a pending IPv4 change. Restart Macker or cancel the pending change before attaching containers.")
+        }
+    }
 
     public func listNetworks(filters: [String: [String]] = [:]) -> [EngineNetworkInspect] {
         var items = networks.values.map(inspectPayload)
@@ -71,15 +213,12 @@ extension EngineManager {
             throw EngineError.invalidArgument("ipam driver \"\(ipamDriver)\" is not supported")
         }
 
-        let raw = spec.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name: String
-        if raw.isEmpty {
-            name = "macker-\(String(Self.makeContainerID().prefix(12)))"
-        } else {
-            guard Self.isValidNetworkName(raw) else {
-                throw EngineError.invalidArgument("invalid network name: \(raw)")
-            }
-            name = raw
+        let name = spec.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !name.isEmpty else {
+            throw EngineError.invalidArgument("invalid name: name is empty")
+        }
+        guard Self.isValidNetworkName(name) else {
+            throw EngineError.invalidArgument("invalid network name: \(name)")
         }
         if networks.values.contains(where: { $0.name == name }) {
             throw EngineError.conflict("network with name \(name) already exists")
@@ -162,8 +301,11 @@ extension EngineManager {
     }
 
     public func connectNetwork(_ idOrName: String, spec: EngineNetworkConnectSpec) async throws {
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         await prepareGateway()
         let network = try resolveNetwork(idOrName)
+        try requireAttachable(network)
         var container = try resolveContainer(spec.container)
         try requireUnpaused(container, action: "connect")
         if container.endpoints.contains(where: { $0.networkID == network.id }) {
@@ -203,6 +345,8 @@ extension EngineManager {
     }
 
     public func disconnectNetwork(_ idOrName: String, container idOrContainer: String, force: Bool) async throws {
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         let network = try resolveNetwork(idOrName)
         var container = try resolveContainer(idOrContainer)
         try requireUnpaused(container, action: "disconnect")
@@ -253,6 +397,7 @@ extension EngineManager {
         var endpoints: [EngineEndpoint] = []
         for request in requested {
             let network = try resolveNetwork(request.network)
+            try requireAttachable(network)
             try validateAttachment(mode: mode, extra: network)
             if !endpoints.contains(where: { $0.networkID == network.id }) {
                 endpoints.append(endpoint(for: network, request: request))
@@ -970,8 +1115,8 @@ extension EngineManager {
 
     private func overlaps(_ candidate: CIDRv4) -> Bool {
         networks.values.contains { network in
-            guard let existing = try? CIDRv4(network.subnet) else { return false }
-            return existing.contains(candidate.lower) || candidate.contains(existing.lower)
+            (try? Self.ipv4Overlap(candidate, network.subnet)) == true
+                || network.pendingIPv4Subnet.map { (try? Self.ipv4Overlap(candidate, $0)) == true } == true
         }
     }
 

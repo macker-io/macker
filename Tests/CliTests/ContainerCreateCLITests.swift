@@ -3,6 +3,13 @@ import Testing
 @testable import CliCore
 
 struct ContainerCreateCLITests {
+    @Test func encodeRequestForwardsPlatformWithContainerName() throws {
+        let options = try ContainerCreateOptions.parse(["--name", "foreign", "--platform", "linux/amd64", "alpine"])
+        let request = try Create.encodeRequest(options, autoRemove: false)
+        let parts = try #require(URLComponents(string: request.path))
+        #expect(parts.queryItems == [URLQueryItem(name: "name", value: "foreign"), URLQueryItem(name: "platform", value: "linux/amd64")])
+    }
+
     @Test func encodeRequestMapsFlagsToCreateBody() throws {
         let options = try ContainerCreateOptions.parse([
             "--name", "web",
@@ -185,5 +192,29 @@ struct ContainerCreateCLITests {
         #expect(Run.streams(attach: [], interactive: true) == (true, true, true))
         #expect(Run.streams(attach: ["stdin", "stdout"], interactive: false) == (true, true, false))
         #expect(Run.streams(attach: ["i", "e"], interactive: false) == (true, false, true))
+    }
+
+    @Test func globalBooleanFlagsDoNotLoopAndExecPreservesInnerDashH() {
+        let debugArgs = DockerGlobalFlags.install(from: ["macker", "--debug", "-D", "--tls", "--tlsverify", "ps"])
+        #expect(debugArgs == ["macker", "ps"])
+
+        let execArgs = DockerGlobalFlags.install(from: ["macker", "exec", "-u", "root", "mybox", "df", "-h"])
+        #expect(execArgs == ["macker", "exec", "-u", "root", "mybox", "df", "-h"])
+
+        let execHelp = DockerGlobalFlags.install(from: ["macker", "exec", "-h"])
+        #expect(execHelp == ["macker", "exec", "--help"])
+    }
+
+    @Test func encodeRequestPreservesTmpfsOptionsAndAllowsDuplicateTargets() throws {
+        let options = try ContainerCreateOptions.parse([
+            "--tmpfs", "/run:rw,size=64m",
+            "--tmpfs", "/run:noexec",
+            "alpine",
+        ])
+        let encoded = try Create.encodeRequest(options, autoRemove: false)
+        let json = try #require(try JSONSerialization.jsonObject(with: encoded.body) as? [String: Any])
+        let host = try #require(json["HostConfig"] as? [String: Any])
+        let tmpfs = try #require(host["Tmpfs"] as? [String: String])
+        #expect(tmpfs == ["/run": "noexec"])
     }
 }

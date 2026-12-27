@@ -1,4 +1,5 @@
 import ArgumentParser
+import ContainerEngine
 import Foundation
 import MackerTransport
 
@@ -96,6 +97,12 @@ struct ImageListOptions: ParsableArguments {
 
     @Option(help: "Format output using a custom template (table, {{.Field}}, json).")
     var format: String?
+
+    @Flag(help: "List images and all platforms in their local indexes as a tree.")
+    var tree = false
+
+    @Argument(help: "Filter by repository or repository:tag.")
+    var reference: String?
 }
 
 struct Images: ParsableCommand {
@@ -103,33 +110,34 @@ struct Images: ParsableCommand {
 
     @OptionGroup var options: ImageListOptions
 
-    func run() throws {
-        try Self.list(
-            all: options.all,
-            quiet: options.quiet,
-            digests: options.digests,
-            noTrunc: options.noTrunc,
-            filters: options.filter,
-            format: options.format
-        )
-    }
+    func run() throws { try Self.list(options) }
 
-    static func list(
-        all: Bool = false,
-        quiet: Bool = false,
-        digests: Bool = false,
-        noTrunc: Bool = false,
-        filters: [String] = [],
-        format: String? = nil
-    ) throws {
+    static func list(_ options: ImageListOptions) throws {
+        let (all, quiet, digests, noTrunc, format) = (options.all, options.quiet, options.digests, options.noTrunc, options.format)
+        let tree = options.tree
+        if tree {
+            for (incompatible, flag) in [
+                (quiet, "--quiet"), (digests, "--digests"), (noTrunc, "--no-trunc"), (format?.isEmpty == false, "--format"),
+            ] where incompatible {
+                throw CLIError.io("\(flag) is not supported with --tree")
+            }
+        }
+
         var query: [String] = []
         if all { query.append("all=1") }
+        if tree { query.append("manifests=1") }
+        var filters = options.filter
+        if let reference = options.reference { filters.append("reference=\(reference)") }
         if !filters.isEmpty {
             query.append("filters=\(DaemonAPI.query(try DaemonAPI.filtersJSON(filters)))")
         }
         let path = query.isEmpty ? "/images/json" : "/images/json?\(query.joined(separator: "&"))"
         let images = try DaemonAPI.decode([ImageSummary].self, from: DaemonAPI.get(path))
 
+        if tree {
+            try printTree(images)
+            return
+        }
         if quiet {
             var seen = Set<String>()
             for image in images where seen.insert(image.Id).inserted {
@@ -143,6 +151,7 @@ struct Images: ParsableCommand {
         for image in images {
             let tags = image.RepoTags?.filter { !$0.isEmpty } ?? []
             let pairs = tags.isEmpty ? [("<none>", "<none>")] : tags.map(splitRepoTag)
+            let platforms = image.Platforms ?? image.Platform.map { [$0] } ?? []
             for (repo, tag) in pairs {
                 let digest = image.RepoDigests?.first { $0.hasPrefix("\(repo)@") } ?? "<none>"
                 rows.append([
@@ -154,6 +163,8 @@ struct Images: ParsableCommand {
                     ("CreatedAt", Format.createdAt(image.Created ?? 0)),
                     ("Size", Format.size(image.Size)),
                     ("VirtualSize", Format.size(image.Size)),
+                    ("Platform", image.Platform ?? platforms.first ?? ""),
+                    ("Platforms", platforms.joined(separator: ", ")),
                 ])
             }
         }
@@ -174,6 +185,30 @@ struct Images: ParsableCommand {
             if digests { cells.append(value("Digest", row)) }
             return cells + [value("ID", row), value("Size", row)]
         })
+    }
+
+    private static func printTree(_ images: [ImageSummary]) throws {
+        guard images.allSatisfy({ $0.Manifests != nil }) else {
+            throw CLIError.http("Image trees require an updated mackerd.")
+        }
+        var rows: [[String]] = []
+        var unavailable: Set<Int> = []
+        for image in images.sorted(by: { ($0.RepoTags?.first ?? "~", $0.Id) < ($1.RepoTags?.first ?? "~", $1.Id) }) {
+            let tags = (image.RepoTags ?? []).map(ImageReferenceDisplay.shortened).sorted()
+            rows.append([tags.isEmpty ? "<untagged>" : tags.joined(separator: ", "), Format.shortID(image.Id), Format.size(image.Size)])
+            let children = (image.Manifests ?? []).compactMap { manifest -> (ImageSummary.ImageManifest, String)? in
+                guard manifest.Kind == "image", let platform = manifest.ImageData?.Platform else { return nil }
+                return (manifest, platform.text)
+            }
+            for (index, child) in children.enumerated() {
+                let (manifest, platform) = child
+                let branch = index == children.count - 1 ? "└─ " : "├─ "
+                let size = manifest.Size.map { Format.size($0.Content) } ?? "—"
+                if !manifest.Available { unavailable.insert(rows.count) }
+                rows.append([branch + platform, Format.shortID(manifest.ID), size])
+            }
+        }
+        Table.print(headers: ["IMAGE", "ID", "CONTENT SIZE"], rows: rows, dimmedRows: unavailable)
     }
 
     private static func splitRepoTag(_ value: String) -> (String, String) {
@@ -374,12 +409,11 @@ struct Save: ParsableCommand {
         if let platform, !platform.isEmpty {
             query.append("platform=\(DaemonAPI.query(platform))")
         }
-        let response = try DaemonAPI.requireOK(DaemonAPI.get("/images/get?\(query.joined(separator: "&"))", timeoutSeconds: 120))
-        if let output {
-            try response.body.write(to: URL(fileURLWithPath: output))
-        } else {
-            try FileHandle.standardOutput.write(contentsOf: response.body)
-        }
+        try DaemonAPI.streamToOutput(
+            "/images/get?\(query.joined(separator: "&"))",
+            output: output,
+            timeoutSeconds: 300
+        )
     }
 }
 
@@ -397,14 +431,30 @@ struct Load: ParsableCommand {
 
     func run() throws {
         DaemonAPI.warnIgnoredPlatform(platform, command: "load")
-        let data = if let input {
-            try Data(contentsOf: URL(fileURLWithPath: input))
+        let response: UnixHTTPClient.Response
+        if let input {
+            response = try DaemonAPI.requireOK(
+                DaemonAPI.post(
+                    "/images/load",
+                    bodyFile: URL(fileURLWithPath: input),
+                    contentType: "application/x-tar",
+                    timeoutSeconds: 300
+                )
+            )
         } else {
-            FileHandle.standardInput.readDataToEndOfFile()
+            response = try TemporaryDirectory.with("macker-load") { work in
+                let tar = work.appendingPathComponent("stdin.tar")
+                try DaemonAPI.spoolStdin(to: tar)
+                return try DaemonAPI.requireOK(
+                    DaemonAPI.post(
+                        "/images/load",
+                        bodyFile: tar,
+                        contentType: "application/x-tar",
+                        timeoutSeconds: 300
+                    )
+                )
+            }
         }
-        let response = try DaemonAPI.requireOK(
-            DaemonAPI.post("/images/load", body: data, contentType: "application/x-tar", timeoutSeconds: 120)
-        )
         if !quiet, let text = String(data: response.body, encoding: .utf8), !text.isEmpty {
             print(text)
         }
@@ -507,31 +557,13 @@ struct ImageLs: ParsableCommand {
 
     @OptionGroup var options: ImageListOptions
 
-    func run() throws {
-        try Images.list(
-            all: options.all,
-            quiet: options.quiet,
-            digests: options.digests,
-            noTrunc: options.noTrunc,
-            filters: options.filter,
-            format: options.format
-        )
-    }
+    func run() throws { try Images.list(options) }
 }
 
 struct ImageList: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "list", abstract: "List images.", shouldDisplay: false)
     @OptionGroup var options: ImageListOptions
-    func run() throws {
-        try Images.list(
-            all: options.all,
-            quiet: options.quiet,
-            digests: options.digests,
-            noTrunc: options.noTrunc,
-            filters: options.filter,
-            format: options.format
-        )
-    }
+    func run() throws { try Images.list(options) }
 }
 
 struct ImageRm: ParsableCommand {
@@ -550,8 +582,14 @@ struct ImageRm: ParsableCommand {
 
 struct ImageInspect: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "inspect", abstract: "Display detailed information on one or more images.")
+    @Option(name: [.customShort("f"), .long], help: "Format output using a custom template or json.")
+    var format: String?
+
+    @Option(help: "Inspect a specific locally downloaded platform (for example linux/amd64).")
+    var platform: String?
+
     @Argument var images: [String]
-    func run() throws { try Inspect.inspect(images, prefer: .image) }
+    func run() throws { try Inspect.inspect(images, prefer: .image, format: format, platform: platform) }
 }
 
 private struct ImageSummary: Decodable {
@@ -560,6 +598,37 @@ private struct ImageSummary: Decodable {
     var RepoDigests: [String]?
     var Created: Int64?
     var Size: Int64
+    var Platform: String?
+    var Platforms: [String]?
+    var Manifests: [ImageManifest]?
+
+    struct ImageManifest: Decodable {
+        let ID: String
+        let Available: Bool
+        let Kind: String
+        let ImageData: Properties?
+        let Size: ContentSize?
+
+        struct Properties: Decodable {
+            let Platform: Platform
+        }
+
+        struct Platform: Decodable {
+            let os: String
+            let architecture: String
+            let variant: String?
+
+            var text: String {
+                let base = "\(os)/\(architecture)"
+                guard let variant, !variant.isEmpty else { return base }
+                return base + "/" + variant
+            }
+        }
+
+        struct ContentSize: Decodable {
+            let Content: Int64
+        }
+    }
 }
 
 private struct HistoryItem: Decodable {

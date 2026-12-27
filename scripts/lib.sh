@@ -55,7 +55,7 @@ sign_bin() {
   bin="$1"
   entitlements="${2:-}"
   identity="$(sign_identity)"
-  if [ ! -f "$bin" ]; then
+  if [ ! -f "$bin" ] && [ ! -d "$bin" ]; then
     echo "binary not found: $bin" >&2
     exit 1
   fi

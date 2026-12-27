@@ -35,7 +35,7 @@ extension EngineManager {
         let raw = spec.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name: String
         if raw.isEmpty {
-            name = spec.anonymous ? Self.makeContainerID() : "macker-\(String(Self.makeContainerID().prefix(12)))"
+            name = generateVolumeName()
         } else {
             guard Self.isValidVolumeName(raw) else {
                 throw EngineError.invalidArgument("Invalid volume name: \(raw)")
@@ -67,6 +67,19 @@ extension EngineManager {
             )
         )
         return volumeInfo(volume)
+    }
+
+    private func generateVolumeName() -> String {
+        var rng = SystemRandomNumberGenerator()
+        while true {
+            let name = (0..<32).map { _ in
+                String(format: "%02x", UInt8.random(in: .min ... .max, using: &rng))
+            }.joined()
+            // Match Docker's random ID format, including a nonnumeric short prefix.
+            if name.prefix(12).contains(where: { !$0.isNumber }), volumes[name] == nil {
+                return name
+            }
+        }
     }
 
     public func deleteVolume(_ name: String, force: Bool) async throws {

@@ -143,21 +143,30 @@ echo 'XML-safe LaunchAgent plist test passed.'
 # --- Lint failure must not replace live daemon bytes OR a different agent plist ---
 # Distinct daemon bytes: fixture always writes "fixture"; prior claim that only
 # checking plist was enough was false — live rm/mv before lint would still pass.
+# Prior plist is intentionally foreign (different ProgramArguments + KeepAlive) so a
+# partial overwrite cannot accidentally match "still looks like ours".
 prior_program="/prior/different/mackerd"
 /usr/libexec/PlistBuddy -c "Clear dict" \
   -c "Add :Label string io.macker.daemon" \
   -c "Add :ProgramArguments array" \
   -c "Add :ProgramArguments:0 string ${prior_program}" \
   -c "Add :RunAtLoad bool true" \
+  -c "Add :KeepAlive bool false" \
   "$plist" >/dev/null
 old_body="$(cat "$plist")"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")" = "$prior_program" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :KeepAlive' "$plist")" = "false" ]
 printf 'old-daemon-bytes-must-survive-lint-fail\n' >"$MACKER_PREFIX/libexec/macker/mackerd"
 old_daemon="$(cat "$MACKER_PREFIX/libexec/macker/mackerd")"
 [ "$old_daemon" != "fixture" ] || {
   echo 'test setup: old daemon must differ from fixture tarball content' >&2
   exit 1
 }
+# Distinct owned markers beyond mackerd — lint fail must not touch any of them.
+printf 'old-bin-macker-must-survive\n' >"$MACKER_PREFIX/bin/macker"
+printf 'old-share-pin-must-survive\n' >"$MACKER_PREFIX/share/macker/runtime/RuntimePin.json"
+old_bin="$(cat "$MACKER_PREFIX/bin/macker")"
+old_pin="$(cat "$MACKER_PREFIX/share/macker/runtime/RuntimePin.json")"
 : >"$LAUNCHCTL_LOG"
 mkdir -p "$tmp/fail-plutil"
 cat >"$tmp/fail-plutil/plutil" <<'EOF'
@@ -184,8 +193,28 @@ fi
   echo 'prior different ProgramArguments overwritten after lint failure' >&2
   exit 1
 }
+[ "$(/usr/libexec/PlistBuddy -c 'Print :KeepAlive' "$plist")" = "false" ] || {
+  echo 'prior different KeepAlive overwritten after lint failure' >&2
+  exit 1
+}
+# Fresh installer plist would set KeepAlive true and ProgramArguments to prefix mackerd.
+case "$old_body" in
+*"$prior_program"*) ;;
+*)
+  echo 'test setup: old plist body missing distinct prior program' >&2
+  exit 1
+  ;;
+esac
 [ "$(cat "$MACKER_PREFIX/libexec/macker/mackerd")" = "$old_daemon" ] || {
   echo 'live daemon bytes replaced before plist lint passed' >&2
+  exit 1
+}
+[ "$(cat "$MACKER_PREFIX/bin/macker")" = "$old_bin" ] || {
+  echo 'bin/macker replaced before plist lint passed' >&2
+  exit 1
+}
+[ "$(cat "$MACKER_PREFIX/share/macker/runtime/RuntimePin.json")" = "$old_pin" ] || {
+  echo 'share runtime pin replaced before plist lint passed' >&2
   exit 1
 }
 if grep -E 'bootout|bootstrap|kickstart' "$LAUNCHCTL_LOG" >/dev/null; then
@@ -194,3 +223,167 @@ if grep -E 'bootout|bootstrap|kickstart' "$LAUNCHCTL_LOG" >/dev/null; then
   exit 1
 fi
 echo 'LaunchAgent lint-failure ordering test passed.'
+
+# --- Bootstrap failure restores prior owned payload before restarting old agent ---
+# Distinguishable markers: old vs new tarball bytes. Mock launchctl refuses bootstrap
+# while live mackerd is new-payload, succeeds once old-payload is restored, and
+# snapshots daemon bytes at each bootstrap for ordering assertions.
+# Drop the lint-failure mock plutil so subsequent installs use the real plutil.
+export PATH="$tmp/tools:/usr/bin:/bin:/usr/sbin:/sbin"
+rb_home="$tmp/rb-home"
+rb_prefix="$tmp/rb-prefix"
+mkdir -p "$rb_home" "$rb_prefix/compose"
+echo keep-unrelated >"$rb_prefix/compose/unrelated"
+export HOME="$rb_home" MACKER_PREFIX="$rb_prefix"
+unset MACKER_NO_SERVICE
+: >"$LAUNCHCTL_LOG"
+
+# Build an "old" release fixture and install it successfully.
+old_pkg="$tmp/old-pkg"
+rm -rf "$old_pkg"
+mkdir -p "$old_pkg"/{bin,libexec/macker,share/macker/runtime}
+for file in LICENSE bin/macker bin/mackerd libexec/macker/macker libexec/macker/mackerd share/macker/runtime/RuntimePin.json; do
+  printf 'old-payload\n' >"$old_pkg/$file"
+done
+old_archive=macker-1-darwin-arm64.tar.gz
+tar czf "$FIXTURE/$old_archive" -C "$old_pkg" .
+(cd "$FIXTURE" && shasum -a256 "$old_archive" >SHA256SUMS)
+bash "$installer" 1
+[ "$(cat "$MACKER_PREFIX/libexec/macker/mackerd")" = "old-payload" ]
+rb_plist="$HOME/Library/LaunchAgents/io.macker.daemon.plist"
+[ -f "$rb_plist" ]
+old_plist_body="$(cat "$rb_plist")"
+rb_abs="$(CDPATH= cd -- "$MACKER_PREFIX" && pwd)"
+
+# Build a "new" release fixture that the next install will fetch.
+new_pkg="$tmp/new-pkg"
+rm -rf "$new_pkg"
+mkdir -p "$new_pkg"/{bin,libexec/macker,share/macker/runtime}
+for file in LICENSE bin/macker bin/mackerd libexec/macker/macker libexec/macker/mackerd share/macker/runtime/RuntimePin.json; do
+  printf 'new-payload\n' >"$new_pkg/$file"
+done
+tar czf "$FIXTURE/$old_archive" -C "$new_pkg" .
+(cd "$FIXTURE" && shasum -a256 "$old_archive" >SHA256SUMS)
+
+bootstrap_snap="$tmp/bootstrap-daemon-snaps"
+: >"$bootstrap_snap"
+export BOOTSTRAP_DAEMON_SNAPSHOT="$bootstrap_snap"
+cat >"$tmp/tools/launchctl" <<'EOF'
+#!/bin/sh
+# Record argv; on bootstrap, snapshot live mackerd and refuse new-payload.
+printf '%s\n' "$*" >>"${LAUNCHCTL_LOG:?}"
+if [ "$1" = "bootstrap" ]; then
+  daemon="${MACKER_PREFIX}/libexec/macker/mackerd"
+  if [ -f "$daemon" ]; then
+    # One snapshot line per bootstrap attempt (content at restore time).
+    tr -d '\n' <"$daemon" >>"${BOOTSTRAP_DAEMON_SNAPSHOT:?}"
+    printf '\n' >>"${BOOTSTRAP_DAEMON_SNAPSHOT}"
+    content="$(tr -d '\n' <"$daemon")"
+  else
+    printf 'MISSING\n' >>"${BOOTSTRAP_DAEMON_SNAPSHOT:?}"
+    content=""
+  fi
+  if [ "$content" = "new-payload" ]; then
+    echo "mock launchctl: refusing bootstrap of new payload" >&2
+    exit 1
+  fi
+fi
+exit 0
+EOF
+chmod +x "$tmp/tools/launchctl"
+: >"$LAUNCHCTL_LOG"
+
+if bash "$installer" 1; then
+  echo 'install succeeded despite bootstrap failure for new payload' >&2
+  exit 1
+fi
+# Prior owned files restored (not left as new-payload).
+[ "$(cat "$MACKER_PREFIX/libexec/macker/mackerd")" = "old-payload" ] || {
+  echo 'expected old-payload mackerd after bootstrap-failure rollback' >&2
+  exit 1
+}
+[ "$(cat "$MACKER_PREFIX/bin/macker")" = "old-payload" ] || {
+  echo 'expected old-payload bin/macker after rollback' >&2
+  exit 1
+}
+[ "$(cat "$MACKER_PREFIX/share/macker/runtime/RuntimePin.json")" = "old-payload" ] || {
+  echo 'expected old-payload share files after rollback' >&2
+  exit 1
+}
+# Prior plist restored.
+[ -f "$rb_plist" ] || {
+  echo 'LaunchAgent plist missing after rollback' >&2
+  exit 1
+}
+[ "$(cat "$rb_plist")" = "$old_plist_body" ] || {
+  echo 'prior LaunchAgent plist not restored after bootstrap failure' >&2
+  exit 1
+}
+[ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$rb_plist")" = "$rb_abs/libexec/macker/mackerd" ]
+# Unrelated prefix files preserved.
+grep -qx keep-unrelated "$MACKER_PREFIX/compose/unrelated" || {
+  echo 'unrelated prefix file lost during rollback' >&2
+  exit 1
+}
+# Bootstrap ordering: first attempt saw new-payload (refused), second saw old-payload (restored).
+[ "$(wc -l <"$bootstrap_snap" | tr -d ' ')" = "2" ] || {
+  echo "expected 2 bootstrap snapshots, got:" >&2
+  cat "$bootstrap_snap" >&2
+  exit 1
+}
+[ "$(sed -n '1p' "$bootstrap_snap")" = "new-payload" ] || {
+  echo "first bootstrap should see new-payload; got $(sed -n '1p' "$bootstrap_snap")" >&2
+  exit 1
+}
+[ "$(sed -n '2p' "$bootstrap_snap")" = "old-payload" ] || {
+  echo "restore-time bootstrap must see old-payload already restored; got $(sed -n '2p' "$bootstrap_snap")" >&2
+  exit 1
+}
+grep -c '^bootstrap ' "$LAUNCHCTL_LOG" | grep -qx 2
+echo 'Bootstrap-failure payload rollback test passed.'
+
+# --- Fresh install: bootstrap failure must not leave newly placed targets ---
+fresh_home="$tmp/fresh-home"
+fresh_prefix="$tmp/fresh-prefix"
+mkdir -p "$fresh_home" "$fresh_prefix/compose"
+echo keep-fresh >"$fresh_prefix/compose/unrelated"
+export HOME="$fresh_home" MACKER_PREFIX="$fresh_prefix"
+unset MACKER_NO_SERVICE
+# Always-fail bootstrap (no prior payload to restore).
+cat >"$tmp/tools/launchctl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"${LAUNCHCTL_LOG:?}"
+if [ "$1" = "bootstrap" ]; then
+  echo "mock launchctl: refusing bootstrap (fresh)" >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$tmp/tools/launchctl"
+: >"$LAUNCHCTL_LOG"
+# Reuse new-payload fixture still in FIXTURE.
+if bash "$installer" 1; then
+  echo 'fresh install succeeded despite bootstrap failure' >&2
+  exit 1
+fi
+[ ! -e "$MACKER_PREFIX/libexec/macker" ] || {
+  echo 'fresh failed install left libexec/macker' >&2
+  exit 1
+}
+[ ! -e "$MACKER_PREFIX/share/macker" ] || {
+  echo 'fresh failed install left share/macker' >&2
+  exit 1
+}
+[ ! -e "$MACKER_PREFIX/bin/macker" ] && [ ! -e "$MACKER_PREFIX/bin/mackerd" ] || {
+  echo 'fresh failed install left bin wrappers' >&2
+  exit 1
+}
+[ ! -e "$HOME/Library/LaunchAgents/io.macker.daemon.plist" ] || {
+  echo 'fresh failed install left LaunchAgent plist' >&2
+  exit 1
+}
+grep -qx keep-fresh "$MACKER_PREFIX/compose/unrelated" || {
+  echo 'fresh failed install disturbed unrelated prefix file' >&2
+  exit 1
+}
+echo 'Fresh-install bootstrap-failure cleanup test passed.'

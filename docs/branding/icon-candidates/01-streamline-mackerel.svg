@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Torpedo mackerel: flatter body, blunt peduncle, pointed snout, small dorsal. -->
+  <path d="M5.55 12 L2.1 7.85"/>
+  <path d="M5.55 12 L2.1 16.15"/>
+  <path d="M5.55 12 C6.1 9.7 9.45 8.15 13.7 8.15 C17.3 8.15 19.75 9.55 21.1 12 C19.75 14.45 17.3 15.85 13.7 15.85 C9.45 15.85 6.1 14.3 5.55 12 Z"/>
+  <path d="M11.55 8.15 L12.55 5.5 L14.5 8.15"/>
+  <circle cx="17.55" cy="11.2" r="0.75" fill="#111111" stroke="none"/>
+</svg>

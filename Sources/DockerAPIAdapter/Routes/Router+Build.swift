@@ -61,7 +61,7 @@ extension Router {
     /// and `{"error":…}` when a step fails.
     static func buildStream(_ events: AsyncThrowingStream<EngineBuildEvent, Error>, quiet: Bool) -> HTTPResponse {
         let (stream, continuation) = AsyncStream<ByteBuffer>.makeStream()
-        Task {
+        let task = Task {
             do {
                 for try await event in events {
                     switch event {
@@ -88,7 +88,7 @@ extension Router {
         return HTTPResponse(
             status: 200,
             headers: [("Content-Type", "application/json")],
-            body: .stream(.init(stream))
+            body: .stream(.init(stream, onClose: { task.cancel() }))
         )
     }
 

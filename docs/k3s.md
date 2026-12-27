@@ -19,9 +19,9 @@ The build script takes the configuration embedded in the packaged Kata 3.17.0 ke
 - Image-declared virtiofs volumes cannot host the Kine Unix socket or kubelet's root (cAdvisor expects a block device). The managed node skips those volumes and attaches a dedicated 16 GiB ext4 disk at `/k3s-state`, with separate server/containerd and kubelet directories. Containerd uses overlayfs.
 - This is an IPv4, single-node networking probe. NetworkPolicy, Traefik, and ServiceLB are disabled. The PVC check covers the bundled `local-path` provisioner only; it does not establish support for other storage backends.
 
-## CLI experiment
+## CLI usage
 
-Start the daemon with `MACKER_EXPERIMENTAL_K3S=1`. The tagged macOS CLI release workflow builds and bundles the K3s kernel at `share/macker/runtime/vmlinux-k3s`, so release users do not need to compile it. Local `make cli` / `make dist` builds omit it unless you set `MACKER_K3S_KERNEL=/absolute/path/to/vmlinux` at build time. You can also set that variable on the daemon to use an existing kernel without repackaging. A configured override takes precedence and must point to a readable kernel file. K3s never falls back to the default kernel, and ordinary containers and BuildKit continue using the normal runtime. To try it with an isolated daemon, target its socket explicitly:
+K3s is enabled by default on the daemon. The tagged macOS CLI release workflow builds and bundles the K3s kernel at `share/macker/runtime/vmlinux-k3s`, so release users do not need to compile it. Local `make cli` / `make dist` builds omit it unless you set `MACKER_K3S_KERNEL=/absolute/path/to/vmlinux` at build time. You can also set that variable on the daemon to use an existing kernel without repackaging. A configured override takes precedence and must point to a readable kernel file. K3s never falls back to the default kernel, and ordinary containers and BuildKit continue using the normal runtime. To try it with an isolated daemon, target its socket explicitly:
 
 ```sh
 macker -H unix:///path/to/test/macker.sock k3s start --wait

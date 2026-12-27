@@ -8,6 +8,7 @@ struct MackerApp: App {
     @State private var model: DesktopModel
 
     init() {
+        DesktopPreferences.registerDefaults()
         _model = State(initialValue: DesktopModel())
     }
 
@@ -17,11 +18,31 @@ struct MackerApp: App {
         }
         .defaultSize(width: 950, height: 590)
         .commands {
+            CommandGroup(after: .appSettings) {
+                Button("Show in Menu Bar") { model.setShowInMenuBar(true) }
+                    .disabled(model.showInMenuBar)
+            }
             CommandGroup(after: .toolbar) {
                 Button("Refresh Resources") { model.refresh() }
                     .keyboardShortcut("r")
                     .disabled(model.isRefreshing)
             }
+        }
+
+        WindowGroup("Container Logs", id: ContainerLogsView.windowID, for: String.self) { $containerID in
+            if let containerID {
+                let name = model.resources[.containers]?.first { $0.id == containerID }?.name
+                ContainerLogsView(model: model, containerID: containerID, showsWindowButton: false)
+                    .navigationTitle(name.map { "\($0) Logs" } ?? "Container Logs")
+                    .frame(minWidth: 420, minHeight: 240)
+            }
+        }
+        .defaultSize(width: 760, height: 480)
+        // Opened only from a container; an empty File > New window would have nothing to show.
+        .commandsRemoved()
+
+        Settings {
+            SettingsView(model: model)
         }
     }
 }
@@ -30,14 +51,18 @@ private struct ManagerWindow: View {
     let model: DesktopModel
     let appDelegate: DesktopAppDelegate
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         ContentView(model: model)
             .onAppear {
                 let openWindow = self.openWindow
-                appDelegate.configureStatusMenu(model: model) {
-                    openWindow(id: MackerApp.windowID)
-                }
+                let openSettings = self.openSettings
+                appDelegate.configureStatusMenu(
+                    model: model,
+                    openManager: { openWindow(id: MackerApp.windowID) },
+                    openSettings: { openSettings() }
+                )
                 model.refresh()
             }
     }
@@ -46,11 +71,18 @@ private struct ManagerWindow: View {
 private final class DesktopAppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: DesktopStatusMenu?
 
-    func configureStatusMenu(model: DesktopModel, openManager: @escaping () -> Void) {
+    func configureStatusMenu(
+        model: DesktopModel,
+        openManager: @escaping () -> Void,
+        openSettings: @escaping () -> Void
+    ) {
         if let statusMenu {
             statusMenu.openManager = openManager
+            statusMenu.openSettings = openSettings
         } else {
-            statusMenu = DesktopStatusMenu(model: model, openManager: openManager)
+            statusMenu = DesktopStatusMenu(
+                model: model, openManager: openManager, openSettings: openSettings
+            )
         }
         model.startMonitoring()
     }

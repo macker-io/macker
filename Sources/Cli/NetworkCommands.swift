@@ -123,7 +123,7 @@ struct NetworkCreate: ParsableCommand {
     @Option(name: .customLong("label"), help: "Set metadata on a network.")
     var label: [String] = []
 
-    @Argument var name: String?
+    @Argument var name: String
 
     func run() throws {
         let created = try DaemonAPI.decode(

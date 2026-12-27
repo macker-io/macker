@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- MicroVM tile hosting a reduced swimming mackerel. App-icon friendly, busy in the menu bar. -->
+  <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="3.8"/>
+  <path d="M8.0 12 L5.85 9.5"/>
+  <path d="M8.0 12 L5.85 14.5"/>
+  <rect x="8.0" y="9.15" width="10.05" height="5.7" rx="2.85"/>
+</svg>

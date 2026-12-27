@@ -68,6 +68,22 @@ struct VolumeTests {
         }
     }
 
+    @Test func omittedVolumeNamesUseDockerIDFormat() async throws {
+        try await withEngine { engine in
+            let unnamed = try await engine.createVolume(.init()).volume
+            let anonymous = try await engine.createVolume(.init(anonymous: true)).volume
+
+            for name in [unnamed.name, anonymous.name] {
+                #expect(name.utf8.count == 64)
+                #expect(name.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+                #expect(name.prefix(12).contains { !$0.isNumber })
+            }
+            #expect(unnamed.name != anonymous.name)
+            #expect(!unnamed.anonymous)
+            #expect(anonymous.anonymous)
+        }
+    }
+
     @Test func createStoresLabelsAndDriverOpts() async throws {
         try await withEngine { engine in
             let created = try await engine.createVolume(

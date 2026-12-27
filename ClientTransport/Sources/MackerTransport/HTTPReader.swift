@@ -97,20 +97,36 @@ public struct HTTPReader {
     }
 
     /// Same as ``send(method:path:body:contentType:extraHeaders:closeConnection:)``
-    /// but reads the request body off disk in chunks.
+    /// but reads the request body off disk in chunks. Uses `fstat` on the open descriptor
+    /// so symlinks report the target's length, and falls back to chunked encoding for
+    /// non-regular files such as FIFOs or process substitution pipes.
     public func send(method: String, path: String, bodyFile: URL, contentType: String) throws {
-        guard let handle = try? FileHandle(forReadingFrom: bodyFile),
-            let size = (try? FileManager.default.attributesOfItem(atPath: bodyFile.path)[.size]) as? NSNumber
-        else {
+        guard let handle = try? FileHandle(forReadingFrom: bodyFile) else {
             throw UnixHTTPError("cannot read request body at \(bodyFile.path)")
         }
         defer { try? handle.close() }
+        var st = stat()
+        guard fstat(handle.fileDescriptor, &st) == 0 else {
+            throw UnixHTTPError("cannot stat request body at \(bodyFile.path)")
+        }
+        let isRegular = (st.st_mode & S_IFMT) == S_IFREG
         var header = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
         header += "Content-Type: \(contentType)\r\n"
-        header += "Content-Length: \(size.intValue)\r\n\r\n"
-        try writeAll(Data(header.utf8))
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            try writeAll(chunk)
+        if isRegular {
+            header += "Content-Length: \(st.st_size)\r\n\r\n"
+            try writeAll(Data(header.utf8))
+            while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+                try writeAll(chunk)
+            }
+        } else {
+            header += "Transfer-Encoding: chunked\r\n\r\n"
+            try writeAll(Data(header.utf8))
+            while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+                try writeAll(Data("\(String(chunk.count, radix: 16))\r\n".utf8))
+                try writeAll(chunk)
+                try writeAll(Data("\r\n".utf8))
+            }
+            try writeAll(Data("0\r\n\r\n".utf8))
         }
     }
 
@@ -202,8 +218,16 @@ public struct HTTPReader {
                 _ = try? readUntil(Data("\r\n".utf8))
                 break
             }
-            try onBytes(readExact(size))
-            _ = try readUntil(Data("\r\n".utf8))
+            var remaining = size
+            while remaining > 0 {
+                let step = min(remaining, 65_536)
+                try onBytes(readExact(step))
+                remaining -= step
+            }
+            let crlf = try readExact(2)
+            guard crlf == Data("\r\n".utf8) else {
+                throw UnixHTTPError("malformed chunk terminator")
+            }
         }
     }
 

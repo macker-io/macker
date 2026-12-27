@@ -1,5 +1,6 @@
 import Containerization
 import ContainerizationEXT4
+import struct ContainerizationOCI.Platform
 import Darwin
 import Foundation
 
@@ -9,10 +10,12 @@ extension EngineManager {
         digest.replacingOccurrences(of: ":", with: "-")
     }
 
-    func unpackedCacheDirectory(digest: String) -> URL {
-        imageStore.path
+    func unpackedCacheDirectory(digest: String, platform: Platform = .current) -> URL {
+        let directory = imageStore.path
             .appendingPathComponent("unpacked", isDirectory: true)
             .appendingPathComponent(Self.unpackedCacheKey(digest), isDirectory: true)
+        // Keep existing native caches; variants from a multi-platform index must not share a disk.
+        return platform == .current ? directory : directory.appendingPathComponent(platform.architecture, isDirectory: true)
     }
 
     func dropUnpackedCache(digest: String) {
@@ -20,13 +23,13 @@ extension EngineManager {
     }
 
     /// Places a copy-on-write (or copied) rootfs in the container runtime directory.
-    func prepareRootfs(id: String, image: Containerization.Image) async throws -> Mount {
+    func prepareRootfs(id: String, image: Containerization.Image, platform: Platform) async throws -> Mount {
         let runtime = Self.runtimeURL(id: id, root: containerRoot)
         let dest = runtime.appendingPathComponent("rootfs.ext4")
         let mount = Mount.block(format: "ext4", source: dest.path, destination: "/", options: [])
         if FileManager.default.fileExists(atPath: dest.path) { return mount }
 
-        let cacheDir = unpackedCacheDirectory(digest: image.digest)
+        let cacheDir = unpackedCacheDirectory(digest: image.digest, platform: platform)
         let cached = cacheDir.appendingPathComponent("rootfs.ext4")
         let cachedBaseline = cacheDir.appendingPathComponent("baseline.json")
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
@@ -36,7 +39,7 @@ extension EngineManager {
             defer { try? FileManager.default.removeItem(at: partial) }
             _ = try await EXT4Unpacker(capacityInBytes: Self.defaultRootfsBytes).unpack(
                 image,
-                for: .current,
+                for: platform,
                 at: partial
             )
             do {

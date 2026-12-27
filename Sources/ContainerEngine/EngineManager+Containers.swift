@@ -13,7 +13,9 @@ extension EngineManager {
         size: Bool = false,
         filters: [String: [String]] = [:]
     ) throws -> [EngineContainerSummary] {
-        var records = Array(containers.values.filter { !$0.isSystem && (all || $0.isActive) })
+        var records = Array(containers.values.filter {
+            !$0.isSystem && (all || $0.isActive || $0.state == "restarting")
+        })
         if let names = filters["name"], !names.isEmpty {
             records = records.filter { item in
                 names.contains { needle in item.name.contains(needle) || item.id.contains(needle) }
@@ -108,10 +110,13 @@ extension EngineManager {
             throw EngineError.invalidArgument("unsupported security option: \(invalid)")
         }
         let source = try await resolveImage(spec.image)
+        let platform = try await platformForContainer(image: source, requested: spec.platform)
+        let image = try await inspectImage(source, platform: platform)
         try await retainImage(source)
-        let image = try await inspectImage(name: source.digest)
-        let name = try uniqueName(spec.name)
         let id = Self.makeContainerID()
+        let name = try uniqueName(spec.name, newID: id)
+        if !spec.system { pendingContainerNames.insert(name) }
+        defer { if !spec.system { pendingContainerNames.remove(name) } }
         // Docker CLI sends [""] for an explicit --entrypoint="" reset.
         let entrypoint = spec.entrypoint == [""] ? [] : (spec.entrypoint ?? image.entrypoint)
         // Docker drops the image CMD when the entrypoint is overridden.
@@ -134,6 +139,8 @@ extension EngineManager {
             }
         }
         let attached = try attachCreateEndpoints(spec)
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         let exposedPorts = EnginePortBinding.merging(image.exposedPorts, spec.exposedPorts)
         var portBindings = attached.mode == "host" || attached.mode == "none" ? [] : spec.portBindings
         if spec.publishAllPorts, attached.mode != "host", attached.mode != "none" {
@@ -154,6 +161,7 @@ extension EngineManager {
             name: name,
             image: spec.image,
             imageID: image.id,
+            imagePlatform: platform.description,
             command: command,
             env: env,
             workingDir: spec.workingDir.isEmpty ? image.workingDir : spec.workingDir,
@@ -263,6 +271,7 @@ extension EngineManager {
     }
 
     private func bootAndMarkRunning(_ id: String, byRestartPolicy: Bool) async throws -> Bool {
+        restartTasks.removeValue(forKey: id)?.cancel()
         var container = try resolveContainer(id)
         if container.state == "running" {
             return false
@@ -283,6 +292,10 @@ extension EngineManager {
             finishAttachSubscribers(container.id)
             if container.autoRemove {
                 try? await removeContainer(container, force: true, removeAnonymousVolumes: true)
+            } else if var current = containers[container.id], current.state == "restarting" {
+                current.state = "exited"
+                saveContainer(current)
+                notifyWaiters(id: current.id, code: current.exitCode, removed: false)
             }
             throw error
         }
@@ -308,6 +321,18 @@ extension EngineManager {
         if container.state == "exited" || container.state == "created" {
             return false
         }
+        if container.state == "restarting" {
+            restartTasks.removeValue(forKey: container.id)?.cancel()
+            var updated = container
+            updated.state = "exited"
+            updated.finishedAt = Date()
+            saveContainer(updated)
+            notifyWaiters(id: updated.id, code: updated.exitCode, removed: false)
+            await publish(containerEvent("stop", updated))
+            return true
+        }
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         let timeout = timeoutSeconds ?? (container.run.stopTimeout > 0 ? container.run.stopTimeout : 10)
         let rawSignal = signal ?? (container.run.stopSignal.isEmpty ? nil : container.run.stopSignal)
         let parsed = rawSignal.map { Self.parsedKillSignal($0) } ?? .term
@@ -337,6 +362,8 @@ extension EngineManager {
         guard container.isActive, let linux = vms[container.id] else {
             throw EngineError.conflict("container \(container.id) is not running")
         }
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         if container.state == "paused" {
             try await resumeVM(container.id)
             container.state = "running"
@@ -365,6 +392,8 @@ extension EngineManager {
         guard container.state == "running" else {
             throw EngineError.conflict("container \(container.id) is not running")
         }
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         try await pauseVM(container.id)
         container.state = "paused"
         saveContainer(container)
@@ -376,6 +405,8 @@ extension EngineManager {
         guard container.state == "paused" else {
             throw EngineError.conflict("container \(container.id) is not paused")
         }
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         try await resumeVM(container.id)
         container.state = "running"
         saveContainer(container)
@@ -459,6 +490,9 @@ extension EngineManager {
     }
 
     private func removeContainer(_ container: EngineContainer, force: Bool, removeAnonymousVolumes: Bool) async throws {
+        restartTasks.removeValue(forKey: container.id)?.cancel()
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         if container.isActive {
             guard force else {
                 throw EngineError.conflict("cannot remove running container \(container.id): stop or use force")
@@ -595,7 +629,9 @@ extension EngineManager {
             memoryUsage: snapshot.memoryUsage,
             memoryLimit: limit,
             networks: snapshot.networks.mapValues { EngineNetworkIO(rxBytes: $0.rxBytes, txBytes: $0.txBytes) },
-            pids: snapshot.pids
+            pids: snapshot.pids,
+            diskReadBytes: snapshot.diskReadBytes,
+            diskWriteBytes: snapshot.diskWriteBytes
         )
         lastStats[container.id] = stats
         return stats
@@ -663,13 +699,19 @@ extension EngineManager {
         )
         if restart {
             container.run.restartCount += 1
+            container.state = "restarting"
             saveContainer(container)
             await teardownSession(id, code: exitCode)
-            do {
-                _ = try await startContainer(id, byRestartPolicy: true)
-            } catch {
-                container.state = "exited"
-                saveContainer(container)
+            let delaySeconds = min(60.0, 0.1 * pow(2.0, Double(min(max(container.run.restartCount - 1, 0), 10))))
+            restartTasks.removeValue(forKey: id)?.cancel()
+            restartTasks[id] = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(Int(delaySeconds * 1000)))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                await self.performPolicyRestart(id: id)
             }
             return
         }
@@ -713,21 +755,52 @@ extension EngineManager {
         return EngineEvent(type: "container", action: action, actorID: container.id, attributes: attributes)
     }
 
-    private func uniqueName(_ requested: String?) throws -> String {
-        let raw = requested?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
-        let name: String
-        if raw.isEmpty {
-            name = "macker-\(String(Self.makeContainerID().prefix(12)))"
-        } else {
-            name = raw
+    private static let nameAdjectives = [
+        "bold", "bright", "calm", "clever", "curious", "eager", "focused", "gentle",
+        "graceful", "happy", "hopeful", "jolly", "kind", "lively", "lucid", "merry",
+        "modest", "nimble", "patient", "peaceful", "quirky", "quiet", "steady", "vivid",
+    ]
+
+    private static let nameSurnames = [
+        "agnesi", "babbage", "bohr", "curie", "darwin", "euler", "faraday", "franklin",
+        "goodall", "hamilton", "heisenberg", "hopper", "hypatia", "johnson", "kepler", "lovelace",
+        "maxwell", "meitner", "newton", "noether", "pasteur", "raman", "sagan", "turing",
+    ]
+
+    private func uniqueName(_ requested: String?, newID: String? = nil) throws -> String {
+        func isInUse(_ name: String) -> Bool {
+            pendingContainerNames.contains(name) || containers.values.contains { !$0.isSystem && $0.name == name }
         }
-        if containers.values.contains(where: { !$0.isSystem && $0.name == name }) {
+
+        var name = requested?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        if name.isEmpty {
+            guard let newID else { throw EngineError.invalidArgument("Container name is required") }
+            for attempt in 0..<6 {
+                let suffix = attempt == 0 ? "" : String(Int.random(in: 0...9))
+                let candidate = "\(Self.nameAdjectives.randomElement()!)_\(Self.nameSurnames.randomElement()!)\(suffix)"
+                if !isInUse(candidate) { return candidate }
+            }
+            name = String(newID.prefix(12))
+        }
+        if isInUse(name) {
             throw EngineError.conflict("Conflict. The container name \"/\(name)\" is already in use")
         }
         return name
     }
 
     public func shutdown() async {
+        for (_, task) in restartTasks {
+            task.cancel()
+        }
+        restartTasks.removeAll()
+        for var container in containers.values where container.state == "restarting" {
+            if !container.run.restartPolicy.resumesAfterDaemonExit {
+                container.state = "exited"
+                container.finishedAt = Date()
+                saveContainer(container)
+            }
+            notifyWaiters(id: container.id, code: container.exitCode, removed: false)
+        }
         // In parallel, like dockerd: each container gets its own stop timeout instead of
         // the daemon's exit taking the sum of all of them.
         let ids = containers.values.filter(\.isActive).map(\.id)
@@ -747,6 +820,7 @@ extension EngineManager {
     }
 
     func forgetContainer(_ id: String) async {
+        restartTasks.removeValue(forKey: id)?.cancel()
         cancelHealthMonitor(id)
         pendingLogLines[id] = nil
         outputSinks[id] = nil
@@ -754,10 +828,25 @@ extension EngineManager {
         await stopPortPublishers(id)
         await releaseInterfaces(id, keepAddresses: false)
         containers[id] = nil
+        execs = execs.filter { $0.value.containerID != id }
         ttySessions[id] = nil
         statsSamples[id] = nil
         lastStats[id] = nil
         removeContainerFiles(id)
+    }
+
+    private func performPolicyRestart(id: String) async {
+        restartTasks[id] = nil
+        guard let current = containers[id], current.state == "restarting" else { return }
+        do {
+            _ = try await startContainer(id, byRestartPolicy: true)
+        } catch {
+            if var existing = containers[id], existing.state == "restarting" {
+                existing.state = "exited"
+                saveContainer(existing)
+                notifyWaiters(id: existing.id, code: existing.exitCode, removed: false)
+            }
+        }
     }
 
     static func loadContainers(from root: URL) -> [String: EngineContainer] {
@@ -791,7 +880,7 @@ extension EngineManager {
         var removed: [String] = []
         var restart: [String] = []
         for (id, var container) in containers {
-            let wasActive = container.isActive
+            let wasActive = container.isActive || container.state == "restarting"
             if wasActive {
                 if container.autoRemove {
                     removed.append(id)
@@ -851,14 +940,16 @@ extension EngineManager {
 
     /// Clear only per-boot mounts; keep the writable layer, baseline and pending archives.
     static func resetTransientFiles(_ id: String, root: URL) {
-        let runtime = runtimeURL(id: id, root: root)
-        try? FileManager.default.removeItem(at: runtime.appendingPathComponent("tmpfs", isDirectory: true))
+        let tmpfs = runtimeURL(id: id, root: root).appendingPathComponent("tmpfs", isDirectory: true)
+        if FileManager.default.fileExists(atPath: tmpfs.path) {
+            try? removeGuestWrittenTree(tmpfs)
+        }
     }
 
     private static func removeRuntimeDirectory(_ id: String, root: URL) {
         let path = runtimeURL(id: id, root: root)
         if FileManager.default.fileExists(atPath: path.path) {
-            try? FileManager.default.removeItem(at: path)
+            try? removeGuestWrittenTree(path)
         }
     }
 

@@ -43,6 +43,9 @@ cp "$PIN" "$APP/Contents/Resources/runtime/RuntimePin.json"
 # SPM Bundle.module looks at Foo.app/<name>.bundle; resourceURL is Contents/Resources.
 for bundle in "$BIN_DIR"/*.bundle; do
 	[ -e "$bundle" ] || continue
+	case "$(basename "$bundle")" in
+	*Tests* | *xctest*) continue ;;
+	esac
 	cp -R "$bundle" "$APP/"
 	cp -R "$bundle" "$APP/Contents/Resources/"
 done
@@ -79,7 +82,7 @@ EOF
 sign_bin "$APP/Contents/MacOS/mackerd" "$ENTITLEMENTS"
 sign_bin "$APP/Contents/MacOS/macker"
 sign_bin "$APP/Contents/MacOS/macker-helper"
-codesign --force --sign - --timestamp=none --entitlements="$ENTITLEMENTS" "$APP"
+sign_bin "$APP" "$ENTITLEMENTS"
 echo "app $APP ($VERSION, containerization $CONTAINERIZATION)"
 
 if [ "$MODE" = "pkg" ]; then

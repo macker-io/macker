@@ -21,8 +21,9 @@ extension EngineManager {
         try resolveExec(id)
     }
 
-    public func resizeExec(_ id: String, height: Int, width: Int) async throws {
-        var exec = try resolveExec(id)
+    public func resizeExec(_ idOrPrefix: String, height: Int, width: Int) async throws {
+        var exec = try resolveExec(idOrPrefix)
+        let id = exec.id
         exec.height = height
         exec.width = width
         execs[id] = exec
@@ -30,16 +31,18 @@ extension EngineManager {
         try await Self.resize(process, width: width, height: height)
     }
 
-    public func killExec(_ id: String, signal: String) async throws {
-        let exec = try resolveExec(id)
+    public func killExec(_ idOrPrefix: String, signal: String) async throws {
+        let exec = try resolveExec(idOrPrefix)
+        let id = exec.id
         guard exec.started, exec.running, let process = execProcesses[id] else {
             throw EngineError.conflict("exec \(id) is not running")
         }
         try await process.kill(Self.parsedKillSignal(signal))
     }
 
-    public func startExec(_ id: String, detach: Bool, tty: Bool?) async throws -> EngineIOSession? {
-        var exec = try resolveExec(id)
+    public func startExec(_ idOrPrefix: String, detach: Bool, tty: Bool?) async throws -> EngineIOSession? {
+        var exec = try resolveExec(idOrPrefix)
+        let id = exec.id
         if exec.started {
             throw EngineError.conflict("exec \(id) has already started")
         }
@@ -50,6 +53,9 @@ extension EngineManager {
         guard let linux = vms[container.id] else {
             throw EngineError.conflict("Container \(container.id) has no running MicroVM")
         }
+        // Claim the exec before the first suspension point so concurrent startExec calls cannot double-launch.
+        exec.started = true
+        execs[id] = exec
 
         let stdinPipe = exec.attachStdin ? ProcessStdin() : nil
         let stdoutSink = ProcessLogSink(hopping: { [id] data in
@@ -76,6 +82,10 @@ extension EngineManager {
             started = process
             try await process.start()
         } catch {
+            if var current = execs[id] {
+                current.started = false
+                execs[id] = current
+            }
             stdinPipe?.finish()
             if !detach {
                 finishExecSubscribers(id)
@@ -84,23 +94,36 @@ extension EngineManager {
             throw EngineError.runtimeUnavailable(Self.describeExecFailure(error, command: execConfig.cmd))
         }
         guard let process = started else {
+            if var current = execs[id] {
+                current.started = false
+                execs[id] = current
+            }
             throw EngineError.runtimeUnavailable("unable to start exec process")
         }
 
-        exec.started = true
-        exec.running = true
-        exec.pid = Int(process.pid)
-        execs[id] = exec
+        guard var current = execs[id], containers[current.containerID] != nil else {
+            stdinPipe?.finish()
+            if !detach {
+                finishExecSubscribers(id)
+            }
+            try? await process.kill(.kill)
+            try? await process.delete()
+            throw EngineError.containerNotFound("No such exec instance: \(id)")
+        }
+
+        current.running = true
+        current.pid = Int(process.pid)
+        execs[id] = current
         execProcesses[id] = process
         execSinks[id] = [stdoutSink, stderrSink]
         if let stdinPipe {
             execStdin[id] = stdinPipe
         }
-        if exec.tty {
+        if current.tty {
             try? await Self.resize(
                 process,
-                width: exec.width > 0 ? exec.width : 80,
-                height: exec.height > 0 ? exec.height : 24
+                width: current.width > 0 ? current.width : 80,
+                height: current.height > 0 ? current.height : 24
             )
         }
         await publish(
@@ -126,8 +149,8 @@ extension EngineManager {
         guard let chunks else { return nil }
         let engine = self
         return EngineIOSession(
-            tty: exec.tty,
-            stdin: exec.attachStdin,
+            tty: current.tty,
+            stdin: current.attachStdin,
             chunks: chunks,
             writeStdin: { data in
                 await engine.writeExecStdin(id, data: data)

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 520" width="920" height="520">
+  <rect width="920" height="520" fill="#e8e8ed"/>
+  <text x="28" y="36" font-family="-apple-system, Helvetica, sans-serif" font-size="18" font-weight="600" fill="#111111">Macker brand color - C2 on light / dark</text>
+  <text x="28" y="56" font-family="-apple-system, Helvetica, sans-serif" font-size="12" fill="#555555">Docker is #2496ED (hue 206). Shift toward mackerel sheen (cyan-teal) instead of copying sky blue.</text>
+
+  <g font-family="-apple-system, Helvetica, sans-serif" font-size="11">
+    <g transform="translate(28,76)">
+      <text x="88" y="0" text-anchor="middle" font-weight="600" fill="#111111" font-size="13">Now #111111</text>
+      <text x="88" y="16" text-anchor="middle" fill="#888888">hue -- dies on dark</text>
+      <rect y="28" width="176" height="176" rx="16" fill="#f4f4f5"/>
+      <g transform="translate(52,64) scale(3)" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#111111" stroke="none"/>
+      </g>
+      <rect y="212" width="176" height="176" rx="16" fill="#1c1c1e"/>
+      <g transform="translate(52,248) scale(3)" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#111111" stroke="none"/>
+      </g>
+    </g>
+
+    <g transform="translate(220,76)">
+      <text x="88" y="0" text-anchor="middle" font-weight="600" fill="#111111" font-size="13">Docker #2496ED</text>
+      <text x="88" y="16" text-anchor="middle" fill="#888888">hue 206 - don't copy</text>
+      <rect y="28" width="176" height="176" rx="16" fill="#f4f4f5"/>
+      <g transform="translate(52,64) scale(3)" fill="none" stroke="#2496ED" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#2496ED" stroke="none"/>
+      </g>
+      <rect y="212" width="176" height="176" rx="16" fill="#1c1c1e"/>
+      <g transform="translate(52,248) scale(3)" fill="none" stroke="#2496ED" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#2496ED" stroke="none"/>
+      </g>
+    </g>
+
+    <g transform="translate(412,76)">
+      <rect x="-8" y="-22" width="192" height="434" rx="20" fill="none" stroke="#111111" stroke-width="1.6"/>
+      <text x="88" y="0" text-anchor="middle" font-weight="600" fill="#111111" font-size="13">Pick #1688A3</text>
+      <text x="88" y="16" text-anchor="middle" fill="#1688A3">Atlantic - hue 191</text>
+      <rect y="28" width="176" height="176" rx="16" fill="#f4f4f5"/>
+      <g transform="translate(52,64) scale(3)" fill="none" stroke="#1688A3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#1688A3" stroke="none"/>
+      </g>
+      <rect y="212" width="176" height="176" rx="16" fill="#1c1c1e"/>
+      <g transform="translate(52,248) scale(3)" fill="none" stroke="#1688A3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#1688A3" stroke="none"/>
+      </g>
+    </g>
+
+    <g transform="translate(616,76)">
+      <text x="88" y="0" text-anchor="middle" font-weight="600" fill="#111111" font-size="13">Alt #129A8A</text>
+      <text x="88" y="16" text-anchor="middle" fill="#888888">Scomber - hue 173</text>
+      <rect y="28" width="176" height="176" rx="16" fill="#f4f4f5"/>
+      <g transform="translate(52,64) scale(3)" fill="none" stroke="#129A8A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#129A8A" stroke="none"/>
+      </g>
+      <rect y="212" width="176" height="176" rx="16" fill="#1c1c1e"/>
+      <g transform="translate(52,248) scale(3)" fill="none" stroke="#129A8A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.05 12 L2.2 7.7"/><path d="M6.05 12 L2.2 16.3"/>
+        <rect x="6.05" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+        <path d="M11.05 9.4 L12.85 12 L11.05 14.6"/>
+        <circle cx="17.35" cy="11.2" r="0.75" fill="#129A8A" stroke="none"/>
+      </g>
+    </g>
+  </g>
+
+  <text x="28" y="502" font-family="-apple-system, Helvetica, sans-serif" font-size="11" fill="#666666">Menu bar stays template black (system inverts). Color is for app icon, GitHub, docs PNG.</text>
+</svg>

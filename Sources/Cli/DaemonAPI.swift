@@ -27,6 +27,7 @@ enum DaemonAPI {
     static func post(
         _ path: String,
         body: Data? = nil,
+        bodyFile: URL? = nil,
         contentType: String = "application/json",
         timeoutSeconds: Int? = 5
     ) throws -> UnixHTTPClient.Response {
@@ -35,6 +36,7 @@ enum DaemonAPI {
             path: prefixed(path),
             socketPath: try socket(),
             body: body,
+            bodyFile: bodyFile,
             contentType: contentType,
             timeoutSeconds: timeoutSeconds
         )
@@ -51,6 +53,7 @@ enum DaemonAPI {
     static func put(
         _ path: String,
         body: Data? = nil,
+        bodyFile: URL? = nil,
         contentType: String = "application/x-tar",
         timeoutSeconds: Int? = 5
     ) throws -> UnixHTTPClient.Response {
@@ -59,6 +62,7 @@ enum DaemonAPI {
             path: prefixed(path),
             socketPath: try socket(),
             body: body,
+            bodyFile: bodyFile,
             contentType: contentType,
             timeoutSeconds: timeoutSeconds
         )
@@ -99,11 +103,12 @@ enum DaemonAPI {
         )
     }
 
+    @discardableResult
     static func streamBytes(
         method: String,
         path: String,
         timeoutSeconds: Int? = 300,
-        onBytes: (Data) -> Void
+        onBytes: (Data) throws -> Void
     ) throws -> Int {
         try UnixHTTPClient.streamBytes(
             method: method,
@@ -114,6 +119,68 @@ enum DaemonAPI {
         )
     }
 
+    /// Streams a GET response body to disk without buffering the full payload in memory.
+    static func download(_ path: String, to destination: URL, timeoutSeconds: Int? = 300) throws {
+        var st = stat()
+        let isSpecial: Bool
+        if stat(destination.path, &st) == 0 {
+            let mode = st.st_mode & S_IFMT
+            isSpecial = mode != S_IFREG && mode != S_IFDIR
+        } else {
+            isSpecial = false
+        }
+        if isSpecial {
+            let handle = try FileHandle(forWritingTo: destination)
+            defer { try? handle.close() }
+            try streamBytes(method: "GET", path: path, timeoutSeconds: timeoutSeconds) { chunk in
+                try handle.write(contentsOf: chunk)
+            }
+            return
+        }
+
+        let parent = destination.deletingLastPathComponent()
+        let staging = parent.appendingPathComponent(".macker-download-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: staging.path, contents: nil)
+        do {
+            let handle = try FileHandle(forWritingTo: staging)
+            do {
+                try streamBytes(method: "GET", path: path, timeoutSeconds: timeoutSeconds) { chunk in
+                    try handle.write(contentsOf: chunk)
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    /// Streams a GET response to a file path, or stdout when `output` is nil or `-`.
+    static func streamToOutput(_ path: String, output: String?, timeoutSeconds: Int? = 300) throws {
+        if let output, output != "-" {
+            try download(path, to: URL(fileURLWithPath: output), timeoutSeconds: timeoutSeconds)
+        } else {
+            try streamBytes(method: "GET", path: path, timeoutSeconds: timeoutSeconds) { chunk in
+                try FileHandle.standardOutput.write(contentsOf: chunk)
+            }
+        }
+    }
+
+    /// Spools standard input to a temporary file in fixed-size chunks for `bodyFile` uploads.
+    static func spoolStdin(to file: URL) throws {
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        while let chunk = try FileHandle.standardInput.read(upToCount: 1 << 20), !chunk.isEmpty {
+            try handle.write(contentsOf: chunk)
+        }
+    }
+
+    @discardableResult
     static func hijack(
         path: String,
         method: String = "POST",
@@ -123,7 +190,7 @@ enum DaemonAPI {
         resizePath: String? = nil,
         onUpgraded: (() -> Void)? = nil,
         detachKeys: [UInt8]? = nil
-    ) throws {
+    ) throws -> Bool {
         let resize: ((Int, Int) -> Void)?
         if let resizePath {
             resize = { height, width in
@@ -132,7 +199,7 @@ enum DaemonAPI {
         } else {
             resize = nil
         }
-        try UnixHTTPClient.hijack(
+        return try UnixHTTPClient.hijack(
             method: method,
             path: prefixed(path),
             socketPath: try socket(),
@@ -363,15 +430,30 @@ enum DaemonAPI {
         ]
         for (suffix, multiplier) in suffixes where lower.hasSuffix(suffix) {
             let number = String(lower.dropLast(suffix.count))
-            guard let value = Double(number) else {
+            guard let value = Double(number), value.isFinite, value >= 0 else {
                 throw CLIError.io("invalid size: \(raw)")
             }
-            return Int64(value * Double(multiplier))
+            let scaled = value * Double(multiplier)
+            guard scaled.isFinite, scaled >= 0, scaled < Double(Int64.max) else {
+                throw CLIError.io("invalid size: \(raw)")
+            }
+            return Int64(scaled)
         }
-        guard let value = Int64(lower) else {
+        guard let value = Int64(lower), value >= 0 else {
             throw CLIError.io("invalid size: \(raw)")
         }
         return value
+    }
+
+    static func parseNanoCPUs(_ cpus: Double) throws -> Int64 {
+        guard cpus.isFinite, cpus >= 0 else {
+            throw CLIError.io("invalid --cpus value: \(cpus)")
+        }
+        let scaled = (cpus * 1_000_000_000).rounded()
+        guard scaled.isFinite, scaled >= 0, scaled < Double(Int64.max) else {
+            throw CLIError.io("invalid --cpus value: \(cpus)")
+        }
+        return Int64(scaled)
     }
 
     private static func prefixed(_ path: String) -> String {

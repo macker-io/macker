@@ -17,8 +17,18 @@ public struct EngineImageSummary: Sendable {
     public let labels: [String: String]
     public let containers: Int
     public let platform: String?
+    public let platforms: [String]
+    public let manifests: [EngineImageManifest]?
 
     public var isDangling: Bool { repoTags.isEmpty }
+}
+
+/// A platform advertised by a locally stored image index.
+public struct EngineImageManifest: Sendable {
+    public let descriptor: Descriptor
+    public let platform: Platform
+    public let available: Bool
+    public let contentSize: Int64
 }
 
 /// Low-level inspect payload mapped to Docker `GET /images/{name}/json`.
@@ -30,6 +40,7 @@ public struct EngineImageInspect: Sendable {
     public let author: String
     public let architecture: String
     public let os: String
+    public let platforms: [String]
     public let size: Int64
     public let env: [String]
     public let cmd: [String]

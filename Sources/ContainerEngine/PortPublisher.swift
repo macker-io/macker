@@ -166,8 +166,14 @@ final class PortPublisher: @unchecked Sendable {
             pipeStream(incoming, to: outgoing, relay: relay)
             pipeStream(outgoing, to: incoming, relay: relay)
         case .udp:
-            pipeDatagrams(incoming, to: outgoing)
-            pipeDatagrams(outgoing, to: incoming)
+            let activeCount = lock.withLock { $0[key]?.connections.count ?? 0 }
+            if activeCount > 1024 {
+                closePair(incoming, outgoing)
+                return
+            }
+            let relay = UDPRelayPair(a: incoming, b: outgoing, queue: queue, idleSeconds: 60)
+            pipeDatagrams(incoming, to: outgoing, relay: relay)
+            pipeDatagrams(outgoing, to: incoming, relay: relay)
         }
     }
 
@@ -276,25 +282,64 @@ final class PortPublisher: @unchecked Sendable {
         )
     }
 
-    /// `isComplete` marks the end of one datagram, not the end of the flow, so the only reason
-    /// to tear a UDP pair down is an error. Idle pairs go away when the container is unpublished.
-    private func pipeDatagrams(_ from: NWConnection, to: NWConnection) {
+    private final class UDPRelayPair: @unchecked Sendable {
+        private let a: NWConnection
+        private let b: NWConnection
+        private let timer: DispatchSourceTimer
+        private let idleSeconds: Int
+        private let closed = OSAllocatedUnfairLock(initialState: false)
+
+        init(a: NWConnection, b: NWConnection, queue: DispatchQueue, idleSeconds: Int) {
+            self.a = a
+            self.b = b
+            self.idleSeconds = idleSeconds
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            self.timer = timer
+            timer.setEventHandler { [weak self] in
+                self?.close()
+            }
+            timer.schedule(deadline: .now() + .seconds(idleSeconds))
+            timer.resume()
+        }
+
+        func touch() {
+            let isClosed = closed.withLock { $0 }
+            guard !isClosed else { return }
+            timer.schedule(deadline: .now() + .seconds(idleSeconds))
+        }
+
+        func close() {
+            let shouldClose = closed.withLock { state -> Bool in
+                guard !state else { return false }
+                state = true
+                return true
+            }
+            guard shouldClose else { return }
+            timer.cancel()
+            a.cancel()
+            b.cancel()
+        }
+    }
+
+    private func pipeDatagrams(_ from: NWConnection, to: NWConnection, relay: UDPRelayPair) {
         from.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             if error != nil {
-                self.closePair(from, to)
+                relay.close()
                 return
             }
             guard let data, !data.isEmpty else {
-                self.pipeDatagrams(from, to: to)
+                self.pipeDatagrams(from, to: to, relay: relay)
                 return
             }
+            relay.touch()
             to.send(content: data, contentContext: .defaultMessage, isComplete: true, completion: .contentProcessed { sendError in
                 if sendError != nil {
-                    self.closePair(from, to)
+                    relay.close()
                     return
                 }
-                self.pipeDatagrams(from, to: to)
+                relay.touch()
+                self.pipeDatagrams(from, to: to, relay: relay)
             })
         }
     }

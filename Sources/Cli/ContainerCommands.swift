@@ -135,7 +135,7 @@ struct Start: ParsableCommand {
                 AttachInspect.self,
                 from: DaemonAPI.get("/containers/\(DaemonAPI.path(id))/json")
             )
-            try ContainerAttach.attachAndStart(
+            let detached = try ContainerAttach.attachAndStart(
                 id: id,
                 stdin: interactive,
                 stdout: true,
@@ -143,6 +143,7 @@ struct Start: ParsableCommand {
                 tty: info.Config.Tty == true,
                 detachKeys: detachKeys
             )
+            if detached { return }
             let wait = try DaemonAPI.decode(
                 WaitResponse.self,
                 from: DaemonAPI.post("/containers/\(DaemonAPI.path(id))/wait", timeoutSeconds: nil)
@@ -257,7 +258,7 @@ struct Update: ParsableCommand {
     private func encodedBody() throws -> Data {
         var body: [String: Any] = [:]
         if let memory { body["Memory"] = try DaemonAPI.parseBytes(memory) }
-        if let cpus { body["NanoCpus"] = Int64((cpus * 1_000_000_000).rounded()) }
+        if let cpus { body["NanoCpus"] = try DaemonAPI.parseNanoCPUs(cpus) }
         if let restart {
             let policy = try EngineRestartPolicy.parse(restart)
             body["RestartPolicy"] = [
@@ -390,13 +391,14 @@ struct Inspect: ParsableCommand {
             }
         }
 
-        func path(for name: String, verbose: Bool = false, size: Bool = false) -> String? {
+        func path(for name: String, verbose: Bool = false, size: Bool = false, platform: String? = nil) -> String? {
             switch self {
             case .container:
                 let path = "/containers/\(DaemonAPI.path(name))/json"
                 return size ? "\(path)?size=1" : path
             case .image:
-                return "/images/\(DaemonAPI.path(name))/json"
+                let path = "/images/\(DaemonAPI.path(name))/json"
+                return platform.map { path + "?platform=\(DaemonAPI.query($0))" } ?? path
             case .volume:
                 return "/volumes/\(DaemonAPI.path(name))"
             case .network:
@@ -413,9 +415,10 @@ struct Inspect: ParsableCommand {
         prefer: Kind,
         format: String? = nil,
         verbose: Bool = false,
-        size: Bool = false
+        size: Bool = false,
+        platform: String? = nil
     ) throws {
-        let objects = try names.map { try fetch($0, prefer: prefer, verbose: verbose, size: size) }
+        let objects = try names.map { try fetch($0, prefer: prefer, verbose: verbose, size: size, platform: platform) }
         if let format, !FormatTemplate.isBareTable(format) {
             try FormatTemplate.print(format: format, objects: objects)
             return
@@ -426,14 +429,18 @@ struct Inspect: ParsableCommand {
         }
     }
 
-    private static func fetch(_ name: String, prefer: Kind, verbose: Bool, size: Bool) throws -> Any {
+    private static func fetch(_ name: String, prefer: Kind, verbose: Bool, size: Bool, platform: String?) throws -> Any {
         var lastError: Error = CLIError.http("no such object: \(name)")
         for kind in prefer.searchOrder {
-            guard let path = kind.path(for: name, verbose: verbose, size: size) else { continue }
+            guard let path = kind.path(for: name, verbose: verbose, size: size, platform: platform) else { continue }
             do {
                 let response = try DaemonAPI.get(path)
-                if response.statusCode == 404 { continue }
-                return try JSONSerialization.jsonObject(with: try DaemonAPI.requireOK(response).body)
+                if response.statusCode == 404, platform == nil { continue }
+                let object = try JSONSerialization.jsonObject(with: try DaemonAPI.requireOK(response).body)
+                if platform != nil, (object as? [String: Any])?["Platforms"] == nil {
+                    throw CLIError.http("Platform-specific image inspection requires an updated mackerd.")
+                }
+                return object
             } catch {
                 lastError = error
             }
@@ -558,6 +565,7 @@ private enum ContainerAction {
 }
 
 enum ContainerAttach {
+    @discardableResult
     static func attachAndStart(
         id: String,
         stdin: Bool,
@@ -567,7 +575,7 @@ enum ContainerAttach {
         detachKeys: String? = nil,
         sigProxy: Bool = true,
         deleteOnFailure: Bool = false
-    ) throws {
+    ) throws -> Bool {
         var parts = ["stream=1"]
         if stdout { parts.append("stdout=1") }
         if stderr { parts.append("stderr=1") }
@@ -582,9 +590,10 @@ enum ContainerAttach {
         let gate = DispatchSemaphore(value: 0)
         let done = DispatchSemaphore(value: 0)
         let attachError = OSAllocatedUnfairLock<Error?>(uncheckedState: nil)
+        let detached = OSAllocatedUnfairLock<Bool>(initialState: false)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try DaemonAPI.hijack(
+                let didDetach = try DaemonAPI.hijack(
                     path: "/containers/\(DaemonAPI.path(id))/attach?\(query)",
                     stdin: stdin,
                     tty: tty,
@@ -592,6 +601,7 @@ enum ContainerAttach {
                     onUpgraded: { gate.signal() },
                     detachKeys: keys
                 )
+                detached.withLock { $0 = didDetach }
             } catch {
                 attachError.withLock { $0 = error }
                 gate.signal()
@@ -606,9 +616,10 @@ enum ContainerAttach {
             done.wait()
             throw error
         }
-        let interrupt = ProcessSignalProxy(enabled: sigProxy && !tty, signals: [(SIGINT, "SIGINT")]) { _ in
-            _ = try? DaemonAPI.post("/containers/\(DaemonAPI.path(id))/stop?t=1")
-        }
+        let interrupt = ProcessSignalProxy(
+            enabled: sigProxy && !tty,
+            killPath: "/containers/\(DaemonAPI.path(id))/kill"
+        )
         defer { interrupt.restore() }
         do {
             try DaemonAPI.requireOK(DaemonAPI.post("/containers/\(DaemonAPI.path(id))/start", timeoutSeconds: 300))
@@ -620,6 +631,7 @@ enum ContainerAttach {
             throw error
         }
         done.wait()
+        return detached.withLock { $0 }
     }
 }
 

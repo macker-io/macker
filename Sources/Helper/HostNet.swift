@@ -30,10 +30,16 @@ final class HostNet: @unchecked Sendable {
                 throw error
             }
         case .addRoute(let interface, let subnet):
+            guard routes[interface] != nil else {
+                throw HelperError.invalidRequest("interface \(interface) is not owned by this helper")
+            }
             try HostNetCommands.addRoute(interface: interface, subnet: subnet)
             routes[interface, default: []].insert(subnet)
             return nil
         case .addAddress(let interface, let address, let peer, let prefix):
+            guard routes[interface] != nil else {
+                throw HelperError.invalidRequest("interface \(interface) is not owned by this helper")
+            }
             try HostNetCommands.addAddress(
                 interface: interface,
                 address: address,
@@ -42,7 +48,10 @@ final class HostNet: @unchecked Sendable {
             )
             return nil
         case .teardown(let interface):
-            for subnet in routes.removeValue(forKey: interface) ?? [] {
+            guard let existing = routes.removeValue(forKey: interface) else {
+                throw HelperError.invalidRequest("interface \(interface) is not owned by this helper")
+            }
+            for subnet in existing {
                 try? HostNetCommands.deleteRoute(subnet: subnet)
             }
             return nil

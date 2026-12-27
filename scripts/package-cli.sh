@@ -156,9 +156,19 @@ install_prefix() {
   plist_in="$dest/share/macker/launchd/io.macker.daemon.plist.in"
   plist_out="$dest/share/macker/launchd/io.macker.daemon.plist"
   python3 - "$plist_in" "$plist_out" "${PREFIX:-/usr/local}" <<'PY'
-import pathlib, sys
+import os, pathlib, plistlib, sys
 src, dest, prefix = sys.argv[1:]
-pathlib.Path(dest).write_text(pathlib.Path(src).read_text().replace("@PREFIX@", prefix))
+prefix_abs = os.path.abspath(prefix)
+data = plistlib.loads(pathlib.Path(src).read_bytes())
+def replace(obj):
+    if isinstance(obj, str):
+        return obj.replace("@PREFIX@", prefix_abs)
+    if isinstance(obj, list):
+        return [replace(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: replace(v) for k, v in obj.items()}
+    return obj
+pathlib.Path(dest).write_bytes(plistlib.dumps(replace(data)))
 PY
   echo "install $dest"
   echo "LaunchAgent template: $plist_out"

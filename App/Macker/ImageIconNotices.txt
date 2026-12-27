@@ -1,0 +1,25 @@
+Macker image icon notices
+
+Kafka and Ghost
+Artwork from Dashboard Icons (Homarr Labs and contributors), used unmodified.
+https://dashboardicons.com/icons/kafka
+https://dashboardicons.com/icons/ghost
+https://github.com/homarr-labs/dashboard-icons/tree/9d019529dfd4431770e7380bfafd6628800b7986
+Collection license: Apache License 2.0 (see DashboardIcons-LICENSE.txt).
+
+InfluxDB
+Artwork from selfh.st Icons (selfh.st and contributors), used unmodified.
+https://dashboardicons.com/icons/external/selfhst/influxdb
+https://github.com/selfhst/icons/tree/df07d93a4b9e1c3930007971a1dfa6203ea02aea
+Collection license: Creative Commons Attribution 4.0 International.
+https://creativecommons.org/licenses/by/4.0/
+
+Gradle
+Artwork from Simple Icons 16.38.1, with fills set for light and dark backgrounds.
+https://dashboardicons.com/icons/external/simpleicons/gradle
+https://cdn.jsdelivr.net/npm/simple-icons@16.38.1/icons/gradle.svg
+Collection license: CC0 1.0 Universal. Individual artwork rights may differ.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The marks identify their respective projects. They do not imply endorsement;
+trademark and brand usage terms remain with their owners.

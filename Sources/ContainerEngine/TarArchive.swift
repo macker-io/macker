@@ -88,10 +88,11 @@ public enum TarArchive {
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()
+        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         try stdout.close()
         guard process.terminationStatus == 0 else {
-            let text = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let text = String(data: errData, encoding: .utf8) ?? ""
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             throw EngineError.runtimeUnavailable(trimmed.isEmpty ? "gzip failed" : trimmed)
         }
@@ -103,11 +104,12 @@ public enum TarArchive {
         process.arguments = arguments
         let stderr = Pipe()
         process.standardError = stderr
-        process.standardOutput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
         try process.run()
+        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            let text = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let text = String(data: errData, encoding: .utf8) ?? ""
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             throw EngineError.runtimeUnavailable(trimmed.isEmpty ? "tar failed" : trimmed)
         }

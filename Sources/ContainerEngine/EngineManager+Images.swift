@@ -18,8 +18,7 @@ extension EngineManager {
         let ociPlatform: Platform
         do {
             reference = try Self.normalizedReference(name: name, tag: effectiveTag)
-            try Self.requireRunnablePlatform(platform)
-            ociPlatform = try Self.buildPlatform(platform)
+            ociPlatform = try Self.containerPlatform(platform)
         } catch {
             return Self.failedImageProgress(error)
         }
@@ -138,7 +137,9 @@ extension EngineManager {
 
     /// Local OCI images grouped by digest, with size / created metadata.
     /// `all: false` hides dangling (untagged) images, matching `GET /images/json`.
-    public func listImages(all: Bool = true, filters: [String: [String]] = [:]) async throws -> [EngineImageSummary] {
+    public func listImages(
+        all: Bool = true, filters: [String: [String]] = [:], includeManifests: Bool = false
+    ) async throws -> [EngineImageSummary] {
         let groups = try await imagesGroupedByDigest()
         let membersByDigest = Dictionary(uniqueKeysWithValues: groups.map { ($0.digest, $0.members) })
         var summaries: [EngineImageSummary] = []
@@ -147,8 +148,14 @@ extension EngineManager {
             guard let primary = members.first else { continue }
             let tags = Self.uniqueDisplayTags(members.map(\.reference))
             let repoDigests = Self.repoDigests(members.map(\.reference), digest: digest)
-            let platform = await Self.preferredPlatform(for: primary)
-            let config = try? await primary.config(for: platform)
+            let manifests = await Self.imageManifests(of: primary, in: imageContentStore, includeUnavailable: includeManifests)
+            let platforms = Self.availablePlatforms(in: manifests)
+            let config: ContainerizationOCI.Image?
+            if let platform = platforms.first {
+                config = try? await primary.config(for: platform)
+            } else {
+                config = nil
+            }
             summaries.append(
                 EngineImageSummary(
                     id: digest,
@@ -158,9 +165,9 @@ extension EngineManager {
                     size: await Self.totalSize(of: primary),
                     labels: config?.config?.labels ?? [:],
                     containers: containers.values.filter { $0.imageID == digest }.count,
-                    platform: config.map {
-                        Platform(arch: $0.architecture, os: $0.os, variant: platform.variant).description
-                    }
+                    platform: platforms.first?.description,
+                    platforms: platforms.map(\.description),
+                    manifests: includeManifests ? manifests : nil
                 )
             )
         }
@@ -204,13 +211,31 @@ extension EngineManager {
         return (try? await image.config(for: platform))?.config?.labels ?? [:]
     }
 
-    public func inspectImage(name: String) async throws -> EngineImageInspect {
+    public func inspectImage(name: String, platform raw: String? = nil) async throws -> EngineImageInspect {
         let image = try await resolveImage(name)
+        let manifests = await Self.imageManifests(of: image, in: imageContentStore, includeUnavailable: false)
+        let platforms = Self.availablePlatforms(in: manifests)
+        let platform: Platform
+        if let raw, !raw.isEmpty {
+            let requested = try Self.buildPlatform(raw)
+            guard let selected = platforms.first(where: { $0 == requested }) else {
+                throw EngineError.imageNotFound("Image \(name) has no downloaded variant for \(requested.description)")
+            }
+            platform = selected
+        } else if let preferred = platforms.first {
+            platform = preferred
+        } else {
+            platform = await Self.preferredPlatform(for: image)
+        }
+        return try await inspectImage(image, platform: platform, platforms: platforms.map(\.description))
+    }
+
+    func inspectImage(
+        _ image: Containerization.Image, platform: Platform, platforms: [String] = []
+    ) async throws -> EngineImageInspect {
         let siblings = try await imageStore.list().filter { $0.digest == image.digest }
         let tags = Self.uniqueDisplayTags(siblings.map(\.reference))
         let repoDigests = Self.repoDigests(siblings.map(\.reference), digest: image.digest)
-
-        let platform = await Self.preferredPlatform(for: image)
         let config = try? await image.config(for: platform)
         let created = config?.created ?? ISO8601.string(from: Date(timeIntervalSince1970: 0))
 
@@ -222,6 +247,7 @@ extension EngineManager {
             author: config?.author ?? "",
             architecture: config?.architecture ?? platform.architecture,
             os: config?.os ?? platform.os,
+            platforms: platforms,
             size: await Self.totalSize(of: image),
             env: config?.config?.env ?? [],
             cmd: config?.config?.cmd ?? [],
@@ -303,6 +329,28 @@ extension EngineManager {
             await publishImage(action: "delete", digest: digest, name: reference)
         }
         return items
+    }
+
+    /// Pull and create accept the same image platforms; only boot requires installed Linux Rosetta.
+    static func containerPlatform(_ raw: String?) throws -> Platform {
+        let requested = try buildPlatform(raw)
+        let native = Platform.current
+        if requested == native { return requested }
+        if native.architecture == "arm64", requested == Platform(arch: "amd64", os: "linux") { return requested }
+        throw EngineError.invalidArgument("platform \(requested.description) is not supported")
+    }
+
+    func platformForContainer(image: Containerization.Image, requested raw: String?) async throws -> Platform {
+        let requested = try Self.containerPlatform(raw)
+        // A pulled OCI index can list variants whose manifests weren't downloaded.
+        if (try? await image.config(for: requested)) != nil { return requested }
+        if raw?.isEmpty != false {
+            let amd64 = Platform(arch: "amd64", os: "linux")
+            if Platform.current.architecture == "arm64", (try? await image.config(for: amd64)) != nil {
+                return amd64
+            }
+        }
+        throw EngineError.imageNotFound("No such image: \(image.reference) for platform \(requested.description)")
     }
 
     func retainImage(_ image: Containerization.Image) async throws {
@@ -492,6 +540,58 @@ extension EngineManager {
 
     static func sameRepository(_ lhs: String, _ rhs: String) -> Bool {
         canonicalRepository(lhs) == canonicalRepository(rhs)
+    }
+
+    /// Only inspect the local index and blobs: tree listing never fetches missing manifests.
+    static func imageManifests(
+        of image: Containerization.Image, in store: LocalContentStore, includeUnavailable: Bool
+    ) async -> [EngineImageManifest] {
+        guard let index = try? await image.index() else { return [] }
+        var results: [EngineImageManifest] = []
+        for descriptor in index.manifests {
+            guard Self.isManifest(descriptor.mediaType), !Self.isBuildKitAttestation(descriptor),
+                  let platform = descriptor.platform, !platform.os.isEmpty, platform.os != "unknown",
+                  !platform.architecture.isEmpty, platform.architecture != "unknown" else { continue }
+            let manifest: Manifest? = try? await store.get(digest: descriptor.digest)
+            let config: ContainerizationOCI.Image?
+            if let manifest {
+                config = try? await store.get(digest: manifest.config.digest)
+            } else {
+                config = nil
+            }
+            let matches = config?.os == platform.os && config?.architecture == platform.architecture
+            if !includeUnavailable && !matches { continue }
+
+            var blobs = [descriptor]
+            if let manifest {
+                blobs += [manifest.config] + manifest.layers
+            }
+            var checked: Set<String> = []
+            var complete = true
+            var total: Int64 = 0
+            for blob in blobs where checked.insert(blob.digest).inserted {
+                guard let expected = UInt64(exactly: blob.size),
+                      let file = try? await store.get(digest: blob.digest),
+                      (try? file.size()) == expected else {
+                    complete = false
+                    continue
+                }
+                let (sum, overflow) = total.addingReportingOverflow(blob.size)
+                total = overflow ? Int64.max : sum
+            }
+            let available = complete && matches
+            if available || includeUnavailable {
+                results.append(.init(descriptor: descriptor, platform: platform, available: available, contentSize: total))
+            }
+        }
+        return results
+    }
+
+    private static func availablePlatforms(in manifests: [EngineImageManifest]) -> [Platform] {
+        Set(manifests.filter(\.available).map(\.platform)).sorted {
+            if ($0 == .current) != ($1 == .current) { return $0 == .current }
+            return $0.description < $1.description
+        }
     }
 
     static func preferredPlatform(for image: Containerization.Image) async -> Platform {

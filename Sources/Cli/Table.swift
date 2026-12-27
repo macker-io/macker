@@ -1,7 +1,7 @@
 import Foundation
 
 enum Table {
-    static func print(headers: [String], rows: [[String]]) {
+    static func print(headers: [String], rows: [[String]], dimmedRows: Set<Int> = []) {
         let headers = headers.map(oneLine)
         let rows = rows.map { $0.map(oneLine) }
         var widths = headers.map(\.count)
@@ -10,15 +10,18 @@ enum Table {
                 widths[index] = max(widths[index], cell.count)
             }
         }
-        func line(_ columns: [String]) {
+        let environment = ProcessInfo.processInfo.environment
+        let dim = !dimmedRows.isEmpty && isatty(STDOUT_FILENO) != 0 && environment["TERM"] != "dumb" && environment["NO_COLOR"] == nil
+        func line(_ columns: [String], dimmed: Bool = false) {
             let padded = zip(columns, widths).map { cell, width in
                 cell.padding(toLength: width, withPad: " ", startingAt: 0)
             }
-            Swift.print(padded.joined(separator: "   "))
+            let text = padded.joined(separator: "   ")
+            Swift.print(dimmed ? "\u{001B}[2m\(text)\u{001B}[0m" : text)
         }
         line(headers)
-        for row in rows {
-            line(row)
+        for (index, row) in rows.enumerated() {
+            line(row, dimmed: dim && dimmedRows.contains(index))
         }
     }
 

@@ -1,4 +1,5 @@
 import Containerization
+import ContainerizationOCI
 import Darwin
 import Foundation
 import Virtualization
@@ -11,6 +12,7 @@ public actor EngineManager {
     public static var defaultStorePath: URL { DaemonPaths.storeDirectory }
 
     let imageStore: ImageStore
+    let imageContentStore: LocalContentStore
     let authStore: RegistryAuthStore
     let eventBus = EventBus()
     let daemonID: String
@@ -19,6 +21,7 @@ public actor EngineManager {
     let networkRoot: URL
     let portPublisher = PortPublisher()
     var containers: [String: EngineContainer] = [:]
+    var pendingContainerNames: Set<String> = []
     var waiters: [String: [UUID: EngineWaiter]] = [:]
     /// stdout/stderr sinks of the running VM, drained before an exit is published.
     var outputSinks: [String: [ProcessLogSink]] = [:]
@@ -37,10 +40,13 @@ public actor EngineManager {
     var lastStats: [String: EngineContainerStats] = [:]
     var volumes: [String: EngineVolume] = [:]
     var networks: [String: EngineNetwork] = [:]
+    var pendingBridgeError: String?
+    // Covers operations that can hold endpoint snapshots across actor suspension.
+    var containerNetworkTransitions = 0
     let networkDataplane = NetworkDataplane()
     let networkGateway = NetworkGateway()
     var gatewayReady = false
-    var containerManager: ContainerManager?
+    var virtualMachineManagers: [Bool: VZVirtualMachineManager] = [:]
     var vms: [String: LinuxContainer] = [:]
     var activeBuildCount = 0
     var manuallySignaledForExit: Set<String> = []
@@ -53,12 +59,16 @@ public actor EngineManager {
     var buildKitReadyID: String?
     var k3sChanging = false
     var healthTasks: [String: Task<Void, Never>] = [:]
+    var restartTasks: [String: Task<Void, Never>] = [:]
     var guestNics: [String: [GuestNic]] = [:]
     let restartAfterDaemon: [String]
 
     public init(storePath: URL? = nil) throws {
-        let store = try ImageStore(path: storePath ?? Self.defaultStorePath)
+        let path = storePath ?? Self.defaultStorePath
+        let contentStore = try LocalContentStore(path: path.appendingPathComponent("content"))
+        let store = try ImageStore(path: path, contentStore: contentStore)
         self.imageStore = store
+        self.imageContentStore = contentStore
         self.authStore = RegistryAuthStore(directory: store.path)
         self.daemonID = Self.loadOrCreateDaemonID(in: store.path)
         let containerRoot = store.path.appendingPathComponent("containers", isDirectory: true)
@@ -76,6 +86,7 @@ public actor EngineManager {
         self.networkRoot = networkRoot
         var loaded = Self.loadNetworks(from: networkRoot)
         try Self.ensureBuiltinNetworks(into: &loaded, root: networkRoot)
+        self.pendingBridgeError = Self.applyPendingBridge(into: &loaded, containers: loadedContainers, root: networkRoot)
         self.networks = loaded
     }
 

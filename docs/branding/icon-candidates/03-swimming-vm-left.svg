@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- C1 mirrored: head left, tail right. Docker-whale orientation. -->
+  <path d="M17.95 12 L21.8 7.7"/>
+  <path d="M17.95 12 L21.8 16.3"/>
+  <rect x="2.45" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+  <circle cx="6.8" cy="11.2" r="0.8" fill="#111111" stroke="none"/>
+</svg>

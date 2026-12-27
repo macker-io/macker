@@ -40,14 +40,14 @@ struct Cp: ParsableCommand {
     }
 
     private static func fromContainer(id: String, path: String, dest: String) throws {
-        let response = try DaemonAPI.requireOK(DaemonAPI.get(Self.archiveURL(id: id, path: path), timeoutSeconds: 300))
+        let url = Self.archiveURL(id: id, path: path)
         if dest == "-" {
-            try FileHandle.standardOutput.write(contentsOf: response.body)
+            try DaemonAPI.streamToOutput(url, output: nil, timeoutSeconds: 300)
             return
         }
         try TemporaryDirectory.with("macker-cp") { work in
             let tar = work.appendingPathComponent("archive.tar")
-            try response.body.write(to: tar)
+            try DaemonAPI.download(url, to: tar, timeoutSeconds: 300)
             let extracted = work.appendingPathComponent("root")
             try TarArchive.extract(tar, to: extracted)
             try place(extracted: extracted, dest: dest)
@@ -56,7 +56,11 @@ struct Cp: ParsableCommand {
 
     private static func toContainer(src: String, id: String, path: String, followLink: Bool, copyUIDGID: Bool) throws {
         if src == "-" {
-            try putArchive(id: id, path: path, tar: FileHandle.standardInput.readDataToEndOfFile(), copyUIDGID: copyUIDGID)
+            try TemporaryDirectory.with("macker-cp") { work in
+                let tar = work.appendingPathComponent("stdin.tar")
+                try DaemonAPI.spoolStdin(to: tar)
+                try putArchive(id: id, path: path, tarFile: tar, copyUIDGID: copyUIDGID)
+            }
             return
         }
 
@@ -87,7 +91,7 @@ struct Cp: ParsableCommand {
             } else {
                 try TarArchive.create(from: sourceURL, named: entryName, into: tar)
             }
-            try putArchive(id: id, path: putPath, tar: Data(contentsOf: tar), copyUIDGID: copyUIDGID)
+            try putArchive(id: id, path: putPath, tarFile: tar, copyUIDGID: copyUIDGID)
         }
     }
 
@@ -116,10 +120,10 @@ struct Cp: ParsableCommand {
         return (parent, ArchivePath.base(destPath))
     }
 
-    private static func putArchive(id: String, path: String, tar: Data, copyUIDGID: Bool) throws {
+    private static func putArchive(id: String, path: String, tarFile: URL, copyUIDGID: Bool) throws {
         var url = Self.archiveURL(id: id, path: path)
         if copyUIDGID { url += "&copyUIDGID=1" }
-        try DaemonAPI.requireOK(DaemonAPI.put(url, body: tar, timeoutSeconds: 300))
+        try DaemonAPI.requireOK(DaemonAPI.put(url, bodyFile: tarFile, timeoutSeconds: 300))
     }
 
     private static func headStat(id: String, path: String) throws -> EnginePathStat? {

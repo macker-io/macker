@@ -77,12 +77,13 @@ enum RouterTestSupport {
         _ engine: EngineManager,
         repo: String,
         tag: String = "latest",
-        hello: String? = nil
+        hello: String? = nil,
+        platform: String? = nil
     ) async throws {
         try await TemporaryDirectory.with("macker-router-import") { work in
             _ = try await collectDigest(
                 await engine.importImage(
-                    spec: EngineImportSpec(source: "-", repo: repo, tag: tag),
+                    spec: EngineImportSpec(source: "-", repo: repo, tag: tag, platform: platform),
                     archive: try pack(hello: hello ?? "\(repo)\n", in: work)
                 )
             )

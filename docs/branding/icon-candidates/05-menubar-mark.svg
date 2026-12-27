@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Menubar cut of swimming VM. Heavier stroke, no eye (it dies at 18pt). -->
+  <path d="M6.05 12 L2.15 7.55"/>
+  <path d="M6.05 12 L2.15 16.45"/>
+  <rect x="6.05" y="7.25" width="15.55" height="9.5" rx="4.75"/>
+</svg>

@@ -318,7 +318,7 @@ struct Run: ParsableCommand {
             return
         }
         let streams = Self.streams(attach: attach, interactive: options.interactive)
-        try ContainerAttach.attachAndStart(
+        let detached = try ContainerAttach.attachAndStart(
             id: id,
             stdin: streams.stdin,
             stdout: streams.stdout,
@@ -328,6 +328,7 @@ struct Run: ParsableCommand {
             sigProxy: sigProxy,
             deleteOnFailure: true
         )
+        if detached { return }
         let wait = try DaemonAPI.decode(
             WaitResponse.self,
             from: DaemonAPI.post("/containers/\(DaemonAPI.path(id))/wait", timeoutSeconds: nil)
@@ -390,7 +391,7 @@ struct Create: ParsableCommand {
                 throw CLIError.http("No such image: \(options.image)")
             }
             let (name, tag) = DaemonAPI.splitReference(options.image)
-            print("Unable to find image '\(name):\(tag)' locally")
+            fputs("Unable to find image '\(name):\(tag)' locally\n", stderr)
             try Pull.submit(options.image, platform: options.platform, quiet: options.quiet)
             guard let retry = try Self.create(path: encoded.path, payload: encoded.body) else {
                 throw CLIError.http("No such image: \(options.image)")
@@ -416,13 +417,26 @@ struct Create: ParsableCommand {
         let networks = try Self.networks(options)
         let restart = try options.restart.map { try EngineRestartPolicy.parse($0) } ?? .none
         let parsedVolumes = try Self.volumes(options.volume)
+        let parsedTmpfs: [String: String]?
+        if options.tmpfs.isEmpty {
+            parsedTmpfs = nil
+        } else {
+            var map: [String: String] = [:]
+            for spec in options.tmpfs {
+                let parts = spec.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                let target = String(parts[0])
+                guard !target.isEmpty else { throw CLIError.io("invalid --tmpfs value: \(spec)") }
+                map[target] = parts.count == 2 ? String(parts[1]) : ""
+            }
+            parsedTmpfs = map
+        }
         var host = CreateBody.HostConfig(
             AutoRemove: autoRemove ? true : nil,
             Memory: nil,
-            NanoCpus: options.cpus.map { Int64(($0 * 1_000_000_000).rounded()) },
+            NanoCpus: try options.cpus.map { try DaemonAPI.parseNanoCPUs($0) },
             Binds: parsedVolumes.binds,
             Mounts: try Self.mounts(options.mount),
-            Tmpfs: options.tmpfs.isEmpty ? nil : Dictionary(uniqueKeysWithValues: options.tmpfs.map { ($0.split(separator: ":").first.map(String.init) ?? $0, "") }),
+            Tmpfs: parsedTmpfs,
             VolumesFrom: options.volumesFrom.isEmpty ? nil : options.volumesFrom,
             VolumeDriver: options.volumeDriver,
             NetworkMode: networks.mode,
@@ -468,10 +482,10 @@ struct Create: ParsableCommand {
             HostConfig: host,
             NetworkingConfig: networks.endpoints.isEmpty ? nil : .init(EndpointsConfig: networks.endpoints)
         )
-        var path = "/containers/create"
-        if let name = options.name, !name.isEmpty {
-            path += "?name=\(DaemonAPI.query(name))"
-        }
+        var query: [String] = []
+        if let name = options.name, !name.isEmpty { query.append("name=\(DaemonAPI.query(name))") }
+        if let platform = options.platform, !platform.isEmpty { query.append("platform=\(DaemonAPI.query(platform))") }
+        let path = "/containers/create" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
         return EncodedRequest(path: path, body: try JSONEncoder().encode(body))
     }
 

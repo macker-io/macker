@@ -113,4 +113,17 @@ struct HelperProtocolTests {
             ).validated()
         }
     }
+
+    @Test func helperRejectsPublicAndDefaultRouteCIDRs() throws {
+        for bad in ["0.0.0.0/0", "0.0.0.0/1", "8.8.8.8/32", "1.1.1.0/24", "::/0", "2001:db8::/32"] {
+            #expect(!HelperNetText.isPrivateCIDR(bad))
+            #expect(throws: HelperError.self) {
+                try HelperRequest.addRoute(interface: "utun0", subnet: bad).validated()
+            }
+        }
+        for good in ["10.0.0.0/24", "172.17.0.0/16", "192.168.64.0/24", "fd00:1234::/64"] {
+            #expect(HelperNetText.isPrivateCIDR(good))
+            _ = try HelperRequest.addRoute(interface: "utun0", subnet: good).validated()
+        }
+    }
 }

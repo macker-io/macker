@@ -44,6 +44,39 @@ extension Router {
         return Self.jsonOK(Status(runningContainers: counts.runningContainers, activeBuilds: counts.activeBuilds))
     }
 
+    func mackerStorage(includeUsage: Bool) async -> HTTPResponse {
+        struct Storage: Encodable {
+            let storePath: String
+            let totalCapacity: Int64?
+            let availableCapacity: Int64?
+            let freeCapacity: Int64?
+            let storeAllocatedBytes: Int64?
+            let imageCacheAllocatedBytes: Int64?
+        }
+
+        let info = await engine.storageInfo(includeUsage: includeUsage)
+        return Self.jsonOK(Storage(
+            storePath: info.storePath,
+            totalCapacity: info.totalCapacity,
+            availableCapacity: info.availableCapacity,
+            freeCapacity: info.freeCapacity,
+            storeAllocatedBytes: info.storeAllocatedBytes,
+            imageCacheAllocatedBytes: info.imageCacheAllocatedBytes
+        ))
+    }
+
+    func saveDefaultBridgeSubnet(_ request: HTTPRequest) async -> HTTPResponse {
+        struct Settings: Decodable { let subnet: String }
+        guard let settings = try? JSONDecoder().decode(Settings.self, from: request.body) else {
+            return Self.jsonError(status: 400, message: "Expected a JSON object with an IPv4 subnet string.")
+        }
+        do {
+            return Self.jsonOK(try await engine.saveDefaultBridgeSubnet(settings.subnet))
+        } catch {
+            return Self.engineError(error)
+        }
+    }
+
     func systemDataUsage() async -> HTTPResponse {
         do {
             return Self.jsonOK(DockerDiskUsage(try await engine.diskUsage()))
@@ -58,7 +91,7 @@ extension Router {
         let filters = Self.parseFilters(request.query["filters"])
         let stream = await engine.events(since: since, until: until)
         let (out, continuation) = AsyncStream<ByteBuffer>.makeStream()
-        Task {
+        let task = Task {
             for await event in stream {
                 if Self.matches(event, filters: filters) {
                     continuation.yield(JSONBody.encodeLine(DockerEvent(event)))
@@ -69,7 +102,7 @@ extension Router {
         return HTTPResponse(
             status: 200,
             headers: [("Content-Type", "application/json")],
-            body: .stream(.init(out))
+            body: .stream(.init(out, onClose: { task.cancel() }))
         )
     }
 

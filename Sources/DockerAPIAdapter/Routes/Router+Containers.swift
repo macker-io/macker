@@ -203,12 +203,11 @@ extension Router {
             } catch let rejection as DockerCreateValidator.Rejection {
                 return Self.jsonError(status: 400, message: rejection.message)
             }
-            // `docker run --platform` sends the platform as a query parameter (API ≥ 1.41).
-            try EngineManager.requireRunnablePlatform(request.query["platform"])
             let networkMode = Self.networkMode(body.HostConfig?.NetworkMode)
             spec = EngineContainerCreateSpec(
                 name: request.query["name"],
                 image: body.Image,
+                platform: request.query["platform"],
                 hostname: body.Hostname ?? "",
                 user: body.User ?? "",
                 env: body.Env ?? [],
@@ -599,6 +598,7 @@ extension Router {
                     id,
                     path: path,
                     tar: request.body,
+                    tarFile: request.bodyFile,
                     noOverwriteDirNonDir: Self.queryFlag(request.query["noOverwriteDirNonDir"])
                 )
                 return HTTPResponse(status: 200)

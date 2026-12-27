@@ -75,7 +75,11 @@ stop_daemon() {
 export MACKER_HOST="unix://${SOCK}"
 start_daemon
 "$MACKER" info >/dev/null
-"$MACKER" volume create smokevol >/dev/null
+created_volume="$("$MACKER" volume create smokevol)"
+[ "$created_volume" = smokevol ] || { echo "volume create did not print the volume name" >&2; exit 1; }
+generated_volume="$("$MACKER" volume create)"
+"$MACKER" volume inspect "$generated_volume" >/dev/null
+"$MACKER" volume rm "$generated_volume" >/dev/null
 "$MACKER" volume ls | grep -q smokevol
 "$MACKER" volume rm smokevol >/dev/null
 "$MACKER" network ls | grep -q bridge

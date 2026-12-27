@@ -43,7 +43,7 @@ public final class DaemonInstanceLock: @unchecked Sendable {
     }
 
     private func acquire() throws {
-        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP)
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
             let code = errno
             throw EngineError.runtimeUnavailable("failed to lock \(path) (errno \(code))")

@@ -50,6 +50,7 @@ extension EngineManager {
         _ idOrName: String,
         path: String,
         tar: Data,
+        tarFile: URL? = nil,
         noOverwriteDirNonDir: Bool
     ) async throws {
         let target = try resolveContainer(idOrName)
@@ -57,7 +58,7 @@ extension EngineManager {
             // Docker writes into a stopped container's filesystem. Its rootfs is only mounted
             // inside a running MicroVM, so the archive is applied at the next start, before
             // the main process runs.
-            try stagePendingArchive(target.id, path: try ArchivePath.normalize(path).path, tar: tar)
+            try stagePendingArchive(target.id, path: try ArchivePath.normalize(path).path, tar: tar, tarFile: tarFile)
             return
         }
         let container = try requireRunningForCopy(idOrName)
@@ -69,8 +70,14 @@ extension EngineManager {
         }
 
         try await withScratch("macker-extract") { work in
-            let archive = work.appendingPathComponent("archive.tar")
-            try tar.write(to: archive)
+            let archive: URL
+            if let tarFile {
+                archive = tarFile
+            } else {
+                let written = work.appendingPathComponent("archive.tar")
+                try tar.write(to: written)
+                archive = written
+            }
             let extracted = work.appendingPathComponent("root")
             try TarArchive.extract(archive, to: extracted)
 
@@ -107,10 +114,18 @@ extension EngineManager {
         let resolved = try ArchivePath.normalize(path)
         let rootfs = Self.runtimeURL(id: container.id, root: containerRoot).appendingPathComponent("rootfs.ext4")
         if !FileManager.default.fileExists(atPath: rootfs.path) {
-            _ = try await prepareRootfs(id: container.id, image: try await resolveContainerImage(container))
+            _ = try await prepareRootfs(
+                id: container.id, image: try await resolveContainerImage(container),
+                platform: Self.containerPlatform(container.imagePlatform)
+            )
         }
         return try await withExtractedRootfs(container) { root in
-            let item = resolved.path == "/" ? root : root.appendingPathComponent(String(resolved.path.dropFirst()))
+            let item = try Self.resolveConfinedPath(
+                resolved.path,
+                under: root,
+                followFinalSymlink: resolved.copyContents,
+                containerName: container.name
+            )
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: item.path) else {
                 throw EngineError.containerNotFound("Could not find the file \(resolved.path) in container \(container.name)")
             }
@@ -140,18 +155,79 @@ extension EngineManager {
         }
     }
 
+    /// Resolves a normalized container path strictly within an extracted rootfs directory,
+    /// rebasing container-absolute symlinks onto `root` so host paths can never be escaped.
+    static func resolveConfinedPath(
+        _ containerPath: String,
+        under root: URL,
+        followFinalSymlink: Bool,
+        containerName: String
+    ) throws -> URL {
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        if containerPath == "/" { return canonicalRoot }
+        var pending = containerPath.split(separator: "/").map(String.init)
+        var current = canonicalRoot
+        var symlinksFollowed = 0
+        let maxSymlinks = 40
+
+        while !pending.isEmpty {
+            let segment = pending.removeFirst()
+            if segment.isEmpty || segment == "." { continue }
+            if segment == ".." {
+                if current.path != canonicalRoot.path {
+                    current.deleteLastPathComponent()
+                }
+                continue
+            }
+            let candidate = current.appendingPathComponent(segment)
+            var info = stat()
+            guard lstat(candidate.path, &info) == 0 else {
+                throw EngineError.containerNotFound("Could not find the file \(containerPath) in container \(containerName)")
+            }
+            if (info.st_mode & S_IFMT) == S_IFLNK {
+                if pending.isEmpty && !followFinalSymlink {
+                    current = candidate
+                    break
+                }
+                symlinksFollowed += 1
+                guard symlinksFollowed <= maxSymlinks else {
+                    throw EngineError.invalidArgument("too many symbolic links resolving \(containerPath)")
+                }
+                let target = try FileManager.default.destinationOfSymbolicLink(atPath: candidate.path)
+                let targetSegments = target.split(separator: "/").map(String.init)
+                if target.hasPrefix("/") {
+                    current = canonicalRoot
+                }
+                pending.insert(contentsOf: targetSegments, at: 0)
+                continue
+            }
+            current = candidate
+        }
+
+        let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
+        guard current.path == canonicalRoot.path || current.path.hasPrefix(rootPrefix) else {
+            throw EngineError.invalidArgument("path escapes container root: \(containerPath)")
+        }
+        return current
+    }
+
     private func pendingArchivesURL(_ id: String) -> URL {
         Self.runtimeURL(id: id, root: containerRoot)
             .appendingPathComponent(Self.pendingArchivesDirectory, isDirectory: true)
     }
 
-    private func stagePendingArchive(_ id: String, path: String, tar: Data) throws {
+    private func stagePendingArchive(_ id: String, path: String, tar: Data, tarFile: URL? = nil) throws {
         let dir = pendingArchivesURL(id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let existing = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         let entry = dir.appendingPathComponent(String(format: "%06d", existing.count), isDirectory: true)
         try FileManager.default.createDirectory(at: entry, withIntermediateDirectories: true)
-        try tar.write(to: entry.appendingPathComponent("archive.tar"))
+        let archiveURL = entry.appendingPathComponent("archive.tar")
+        if let tarFile {
+            try FileManager.default.copyItem(at: tarFile, to: archiveURL)
+        } else {
+            try tar.write(to: archiveURL)
+        }
         try Data(path.utf8).write(to: entry.appendingPathComponent("destination"))
     }
 

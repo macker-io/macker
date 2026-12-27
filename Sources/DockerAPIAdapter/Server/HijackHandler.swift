@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOWebSocket
+import os
 
 /// Raw TCP stream after Docker `Upgrade: tcp` hijack.
 ///
@@ -17,7 +18,7 @@ final class TCPHijackHandler: ChannelInboundHandler, @unchecked Sendable {
 
     private let session: DockerHijack
     private let stdin: AsyncStream<StdinEvent>.Continuation
-    private var closed = false
+    private let closed = OSAllocatedUnfairLock(initialState: false)
 
     init(session: DockerHijack) {
         self.session = session
@@ -78,8 +79,12 @@ final class TCPHijackHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     private func finish() {
-        guard !closed else { return }
-        closed = true
+        let shouldClose = closed.withLock { state -> Bool in
+            guard !state else { return false }
+            state = true
+            return true
+        }
+        guard shouldClose else { return }
         let onClose = session.onClose
         Task { await onClose() }
     }
@@ -91,10 +96,18 @@ final class AttachWebSocketHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias OutboundOut = WebSocketFrame
 
     private let session: DockerHijack
-    private var closed = false
+    private let stdin: AsyncStream<Data>.Continuation
+    private let closed = OSAllocatedUnfairLock(initialState: false)
 
     init(session: DockerHijack) {
         self.session = session
+        let (stream, continuation) = AsyncStream<Data>.makeStream()
+        self.stdin = continuation
+        Task {
+            for await bytes in stream {
+                await session.onStdin?(bytes)
+            }
+        }
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -105,9 +118,8 @@ final class AttachWebSocketHandler: ChannelInboundHandler, @unchecked Sendable {
         let frame = unwrapInboundIn(data)
         switch frame.opcode {
         case .text, .binary:
-            if let onStdin = session.onStdin {
-                let bytes = Data(frame.unmaskedData.readableBytesView)
-                Task { await onStdin(bytes) }
+            if session.onStdin != nil {
+                stdin.yield(Data(frame.unmaskedData.readableBytesView))
             }
         case .ping:
             let pong = WebSocketFrame(fin: true, opcode: .pong, data: frame.unmaskedData)
@@ -119,7 +131,16 @@ final class AttachWebSocketHandler: ChannelInboundHandler, @unchecked Sendable {
         }
     }
 
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let channelEvent = event as? ChannelEvent, channelEvent == .inputClosed {
+            context.close(promise: nil)
+            return
+        }
+        context.fireUserInboundEventTriggered(event)
+    }
+
     func channelInactive(context: ChannelHandlerContext) {
+        stdin.finish()
         finish()
     }
 
@@ -143,8 +164,12 @@ final class AttachWebSocketHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     private func finish() {
-        guard !closed else { return }
-        closed = true
+        let shouldClose = closed.withLock { state -> Bool in
+            guard !state else { return false }
+            state = true
+            return true
+        }
+        guard shouldClose else { return }
         let onClose = session.onClose
         Task { await onClose() }
     }

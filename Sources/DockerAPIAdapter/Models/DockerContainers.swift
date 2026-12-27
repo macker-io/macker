@@ -721,6 +721,7 @@ public struct DockerContainerStats: Encodable, Sendable {
     public let precpu_stats: CPUStats
     public let memory_stats: MemoryStats
     public let networks: [String: NetworkStats]
+    public let blkio_stats: BlkioStats
     public let pids_stats: PidsStats
 
     public struct CPUStats: Encodable, Sendable {
@@ -747,6 +748,17 @@ public struct DockerContainerStats: Encodable, Sendable {
         public let tx_errors: UInt64
         public let rx_dropped: UInt64
         public let tx_dropped: UInt64
+    }
+
+    public struct BlkioStats: Encodable, Sendable {
+        public let io_service_bytes_recursive: [BlkioEntry]
+    }
+
+    public struct BlkioEntry: Encodable, Sendable {
+        public let major: UInt64
+        public let minor: UInt64
+        public let op: String
+        public let value: UInt64
     }
 
     public struct PidsStats: Encodable, Sendable {
@@ -781,6 +793,12 @@ public struct DockerContainerStats: Encodable, Sendable {
                 tx_dropped: 0
             )
         }
+        self.blkio_stats = .init(
+            io_service_bytes_recursive: [
+                .init(major: 0, minor: 0, op: "Read", value: stats.diskReadBytes),
+                .init(major: 0, minor: 0, op: "Write", value: stats.diskWriteBytes),
+            ]
+        )
         self.pids_stats = .init(current: stats.pids)
     }
 }

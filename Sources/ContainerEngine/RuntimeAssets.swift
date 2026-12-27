@@ -1,5 +1,6 @@
 import Containerization
 import ContainerizationError
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -76,9 +77,6 @@ public enum RuntimeAssets {
     }
 
     static func k3sKernel() throws -> Kernel {
-        guard ProcessInfo.processInfo.environment["MACKER_EXPERIMENTAL_K3S"] == "1" else {
-            throw EngineError.runtimeUnavailable("K3s requires MACKER_EXPERIMENTAL_K3S=1 on the daemon")
-        }
         if let override = envURL("MACKER_K3S_KERNEL") {
             guard isUsableFile(override) else {
                 throw EngineError.runtimeUnavailable("MACKER_K3S_KERNEL is not a regular file: \(override.path)")
@@ -186,6 +184,13 @@ public enum RuntimeAssets {
         try removeIfPresent(archive)
         try FileManager.default.moveItem(at: tempURL, to: archive)
 
+        let expectedSHA256 = RuntimePin.current.kataSHA256?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !expectedSHA256.isEmpty {
+            try verifySHA256(of: archive, expected: expectedSHA256)
+        } else if RuntimePin.current.kataArchiveURLOverride == nil {
+            throw EngineError.runtimeUnavailable("missing kataSHA256 pin for Kata \(RuntimePin.current.kata)")
+        }
+
         let extract = work.appendingPathComponent("extract", isDirectory: true)
         try FileManager.default.createDirectory(at: extract, withIntermediateDirectories: true)
         try runTar(archive: archive, directory: extract)
@@ -199,16 +204,34 @@ public enum RuntimeAssets {
         try replaceFile(at: destination, with: kernel)
     }
 
+    static func verifySHA256(of file: URL, expected: String) throws {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let normalizedExpected = expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard actual == normalizedExpected else {
+            throw EngineError.runtimeUnavailable(
+                "kernel archive SHA-256 mismatch: expected \(normalizedExpected), got \(actual)"
+            )
+        }
+    }
+
     private static func runTar(archive: URL, directory: URL) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
         process.arguments = ["-xf", archive.path, "-C", directory.path]
         let stderr = Pipe()
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = stderr
         try process.run()
+        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            let detail = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let detail = String(data: errData, encoding: .utf8) ?? ""
             throw EngineError.runtimeUnavailable("tar failed: \(detail)")
         }
     }

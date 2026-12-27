@@ -1,4 +1,5 @@
 import ContainerEngine
+import ContainerizationOCI
 import Foundation
 
 /// `GET /images/json` — Docker `ImageSummary`.
@@ -14,6 +15,33 @@ public struct DockerImageSummary: Encodable, Sendable {
     public let Labels: [String: String]
     public let Containers: Int
     public let Platform: String?
+    public let Platforms: [String]
+    public let Manifests: [ImageManifest]?
+
+    public struct ImageManifest: Encodable, Sendable {
+        public let ID: String
+        public let Descriptor: ContainerizationOCI.Descriptor
+        public let Available: Bool
+        public let Kind = "image"
+        public let ImageData: Properties
+        public let Size: ContentSize
+
+        public struct Properties: Encodable, Sendable {
+            public let Platform: ContainerizationOCI.Platform
+        }
+
+        public struct ContentSize: Encodable, Sendable {
+            public let Content: Int64
+        }
+
+        init(_ manifest: EngineImageManifest) {
+            self.ID = manifest.descriptor.digest
+            self.Descriptor = manifest.descriptor
+            self.Available = manifest.available
+            self.ImageData = .init(Platform: manifest.platform)
+            self.Size = .init(Content: manifest.contentSize)
+        }
+    }
 
     public init(_ engine: EngineImageSummary) {
         self.Id = engine.id
@@ -27,6 +55,8 @@ public struct DockerImageSummary: Encodable, Sendable {
         self.Labels = engine.labels
         self.Containers = engine.containers
         self.Platform = engine.platform
+        self.Platforms = engine.platforms
+        self.Manifests = engine.manifests?.map(ImageManifest.init)
     }
 }
 
@@ -42,6 +72,7 @@ public struct DockerImageInspect: Encodable, Sendable {
     public let Author: String
     public let Architecture: String
     public let Os: String
+    public let Platforms: [String]
     public let Size: Int64
     public let VirtualSize: Int64
     public let GraphDriver: GraphDriver
@@ -100,6 +131,7 @@ public struct DockerImageInspect: Encodable, Sendable {
         self.Author = engine.author
         self.Architecture = engine.architecture
         self.Os = engine.os
+        self.Platforms = engine.platforms
         self.Size = engine.size
         self.VirtualSize = engine.size
         self.GraphDriver = .init(Name: "containerization", Data: [:])

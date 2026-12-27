@@ -197,7 +197,7 @@ enum ContextStore {
         }
         try runTar(["-C", work.path, "-cf", tar.path, "meta.json"])
         if destination == nil {
-            FileHandle.standardOutput.write(try Data(contentsOf: tar))
+            try? FileHandle.standardOutput.write(contentsOf: try Data(contentsOf: tar))
         }
     }
 

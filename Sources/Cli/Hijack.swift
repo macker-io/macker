@@ -49,13 +49,33 @@ struct ProcessSignalProxy {
 }
 
 enum TerminalIO {
+    private nonisolated(unsafe) static var savedTermios = termios()
+    private nonisolated(unsafe) static var hasSavedTermios = false
+
+    private static let restoreOnTerminate: @convention(c) (Int32) -> Void = { sig in
+        if TerminalIO.hasSavedTermios {
+            var restore = TerminalIO.savedTermios
+            _ = tcsetattr(STDIN_FILENO, TCSANOW, &restore)
+            TerminalIO.hasSavedTermios = false
+        }
+        signal(sig, SIG_DFL)
+        raise(sig)
+    }
+
     static func makeRaw() -> () -> Void {
         var original = termios()
         guard tcgetattr(STDIN_FILENO, &original) == 0 else { return {} }
+        savedTermios = original
+        hasSavedTermios = true
+        signal(SIGTERM, restoreOnTerminate)
+        signal(SIGHUP, restoreOnTerminate)
         var raw = original
         cfmakeraw(&raw)
         _ = tcsetattr(STDIN_FILENO, TCSANOW, &raw)
         return {
+            signal(SIGTERM, SIG_DFL)
+            signal(SIGHUP, SIG_DFL)
+            hasSavedTermios = false
             var restore = original
             _ = tcsetattr(STDIN_FILENO, TCSANOW, &restore)
         }
@@ -85,33 +105,96 @@ enum TerminalIO {
     }
 }
 
-enum HijackIO {
-    /// Docker hijack stdin: raw bytes in TTY and non-TTY mode alike; at EOF the write side
-    /// is shut down so the daemon closes the process stdin while output keeps flowing.
-    static func copyStdin(to fd: Int32, detachKeys: [UInt8]? = nil) {
-        DispatchQueue.global(qos: .userInitiated).async {
+final class HijackStdinRelay: @unchecked Sendable {
+    private let cancelReadFD: Int32
+    private let cancelWriteFD: Int32
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var stopped = false
+    private var _detached = false
+
+    var detached: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _detached
+    }
+
+    fileprivate init(fd: Int32, detachKeys: [UInt8]?) {
+        var fds: [Int32] = [-1, -1]
+        if pipe(&fds) == 0 {
+            cancelReadFD = fds[0]
+            cancelWriteFD = fds[1]
+            _ = fcntl(cancelReadFD, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(cancelWriteFD, F_SETFD, FD_CLOEXEC)
+        } else {
+            cancelReadFD = -1
+            cancelWriteFD = -1
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            defer { self.done.signal() }
             var scanner = DetachScanner(keys: detachKeys ?? [])
             var buf = [UInt8](repeating: 0, count: 4096)
             while true {
+                if self.cancelReadFD >= 0 {
+                    var pollFDs = [
+                        pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
+                        pollfd(fd: self.cancelReadFD, events: Int16(POLLIN), revents: 0),
+                    ]
+                    let ready = poll(&pollFDs, 2, -1)
+                    if ready < 0 {
+                        if errno == EINTR { continue }
+                        return
+                    }
+                    if pollFDs[1].revents != 0 {
+                        return
+                    }
+                    if pollFDs[0].revents == 0 { continue }
+                }
                 let n = buf.withUnsafeMutableBytes { raw in
                     Darwin.read(STDIN_FILENO, raw.baseAddress, raw.count)
                 }
                 if n < 0 && errno == EINTR { continue }
                 if n <= 0 {
                     let rest = scanner.flush()
-                    if !rest.isEmpty, !writeFD(fd, Data(rest)) { return }
+                    if !rest.isEmpty, !HijackIO.writeFD(fd, Data(rest)) { return }
                     break
                 }
                 let bytes = Array(buf.prefix(n))
                 let (out, detach) = scanner.ingest(bytes)
-                if !out.isEmpty, !writeFD(fd, Data(out)) { return }
+                if !out.isEmpty, !HijackIO.writeFD(fd, Data(out)) { return }
                 if detach {
+                    self.lock.lock()
+                    self._detached = true
+                    self.lock.unlock()
                     _ = Darwin.shutdown(fd, SHUT_RDWR)
                     return
                 }
             }
             _ = Darwin.shutdown(fd, SHUT_WR)
         }
+    }
+
+    func stopAndWait() {
+        lock.lock()
+        let alreadyStopped = stopped
+        stopped = true
+        lock.unlock()
+        guard !alreadyStopped else { return }
+        if cancelWriteFD >= 0 {
+            var byte: UInt8 = 1
+            _ = Darwin.write(cancelWriteFD, &byte, 1)
+        }
+        done.wait()
+        if cancelReadFD >= 0 { Darwin.close(cancelReadFD) }
+        if cancelWriteFD >= 0 { Darwin.close(cancelWriteFD) }
+    }
+}
+
+enum HijackIO {
+    /// Docker hijack stdin: raw bytes in TTY and non-TTY mode alike; at EOF the write side
+    /// is shut down so the daemon closes the process stdin while output keeps flowing.
+    static func copyStdin(to fd: Int32, detachKeys: [UInt8]? = nil) -> HijackStdinRelay {
+        HijackStdinRelay(fd: fd, detachKeys: detachKeys)
     }
 
     static func writeOutput(_ data: Data, tty: Bool, pending: inout Data) {

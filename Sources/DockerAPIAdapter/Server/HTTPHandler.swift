@@ -17,6 +17,9 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
     private var body: ByteBuffer?
     private var spool: BodySpool?
     private var hijacked = false
+    private var inFlight = false
+    private var streaming = false
+    private var remoteClosed = false
 
     init(router: Router, logger: Logger) {
         self.router = router
@@ -24,7 +27,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        if hijacked { return }
+        if hijacked || streaming { return }
         switch unwrapInboundIn(data) {
         case .head(let head):
             self.head = head
@@ -61,6 +64,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
                 body: bodyData,
                 bodyFile: spool?.readableURL
             )
+            let keepAlive = head.isKeepAlive
             let router = self.router
             let logger = self.logger
             let channel = context.channel
@@ -68,6 +72,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
             let cleanup: (@Sendable () -> Void)? = spool.flatMap { spool -> (@Sendable () -> Void) in
                 { spool.discard() }
             }
+            self.inFlight = true
 
             context.eventLoop.makeFutureWithTask {
                 await router.handle(request)
@@ -90,13 +95,32 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
                 default:
                     break
                 }
-                handler.writeResponse(channel: channel, request: request, response: response, cleanup: cleanup)
+                handler.writeResponse(
+                    channel: channel,
+                    request: request,
+                    keepAlive: keepAlive,
+                    response: response,
+                    cleanup: cleanup
+                )
                 logger.debug("\(request.method) \(request.path) -> \(response.status)")
             }
             self.head = nil
             self.body = nil
             self.spool = nil
         }
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if !hijacked, let channelEvent = event as? ChannelEvent, channelEvent == .inputClosed {
+            // Child channels enable allowRemoteHalfClosure for hijacked streams;
+            // plain HTTP connections must still close once the peer drops.
+            remoteClosed = true
+            if !inFlight || streaming {
+                context.close(promise: nil)
+            }
+            return
+        }
+        context.fireUserInboundEventTriggered(event)
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
@@ -106,19 +130,25 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
 
     /// Routes whose request body is a tar and can be arbitrarily large.
     private static func spoolsBody(method: String, uri: String) -> Bool {
-        guard method.uppercased() == "POST" else { return false }
+        let upper = method.uppercased()
         let path = Self.parseURI(uri).path
         let unversioned = Router.splitAPIVersion(path).path
+        if upper == "PUT" {
+            return unversioned.hasPrefix("/containers/") && unversioned.hasSuffix("/archive")
+        }
+        guard upper == "POST" else { return false }
         return unversioned == "/build" || unversioned == "/images/load" || unversioned == "/images/create"
     }
 
     private func writeResponse(
         channel: Channel,
         request: HTTPRequest,
+        keepAlive: Bool,
         response: HTTPResponse,
         cleanup: (@Sendable () -> Void)? = nil
     ) {
         if case .hijack(let session) = response.body {
+            inFlight = false
             guard channel.isActive else {
                 Task { await session.onClose() }
                 cleanup?()
@@ -136,6 +166,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         }
 
         if case .upgrade(let upgrade) = response.body {
+            inFlight = false
             cleanup?()
             channel.eventLoop.execute {
                 guard channel.isActive else { return }
@@ -154,6 +185,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         }
 
         guard channel.isActive else {
+            inFlight = false
             if case .stream(let stream) = response.body {
                 OnceClose(stream.onClose, then: cleanup).run()
             } else {
@@ -166,6 +198,10 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         for (name, value) in response.headers {
             headers.add(name: name, value: value)
         }
+        let shouldClose = !keepAlive || remoteClosed
+        if shouldClose && headers["connection"].isEmpty {
+            headers.add(name: "Connection", value: "close")
+        }
 
         switch response.body {
         case .none:
@@ -173,7 +209,8 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
                 headers.add(name: "Content-Length", value: "0")
             }
             Self.writeHead(channel: channel, status: response.status, headers: headers)
-            channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
+            inFlight = false
+            Self.writeEnd(channel: channel, closeAfter: shouldClose)
             cleanup?()
 
         case .buffer(let body):
@@ -184,10 +221,13 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
             if body.readableBytes > 0, request.method.uppercased() != "HEAD" {
                 channel.write(HTTPServerResponsePart.body(.byteBuffer(body)), promise: nil)
             }
-            channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
+            inFlight = false
+            Self.writeEnd(channel: channel, closeAfter: shouldClose)
             cleanup?()
 
         case .stream(let stream):
+            streaming = true
+            headers.replaceOrAdd(name: "Connection", value: "close")
             Self.writeHead(channel: channel, status: response.status, headers: headers)
             // Clients block on the response header before their next step (`docker run`
             // waits for the `wait` header before `start`), so it must not sit in the buffer
@@ -197,6 +237,13 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
             channel.closeFuture.whenComplete { _ in
                 close.run()
             }
+            // Streaming responses own this connection. Pipelining assistance pauses reads
+            // until the response ends, which would hide a subscriber's disconnect/EOF.
+            let pipeline = channel.pipeline.syncOperations
+            if let handler = try? pipeline.handler(type: HTTPServerPipelineHandler.self) {
+                _ = pipeline.removeHandler(handler)
+            }
+            if remoteClosed { channel.close(promise: nil) }
             channel.eventLoop.makeFutureWithTask {
                 for await chunk in stream.chunks {
                     let wrote = try await channel.eventLoop.submit {
@@ -207,17 +254,31 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
                     if !wrote { break }
                 }
                 try await channel.eventLoop.submit {
+                    self.streaming = false
+                    self.inFlight = false
                     guard channel.isActive else { return }
-                    channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
+                    Self.writeEnd(channel: channel, closeAfter: true)
                 }.get()
                 await close.runAwait()
             }.whenFailure { _ in
+                self.streaming = false
+                self.inFlight = false
                 channel.close(promise: nil)
                 close.run()
             }
 
         case .hijack, .upgrade:
             cleanup?()
+        }
+    }
+
+    private static func writeEnd(channel: Channel, closeAfter: Bool) {
+        if closeAfter {
+            channel.writeAndFlush(HTTPServerResponsePart.end(nil)).whenComplete { _ in
+                channel.close(promise: nil)
+            }
+        } else {
+            channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
         }
     }
 

@@ -162,8 +162,17 @@ apply_containerization() {
 apply_kata() {
   version="$(normalize_tag "$1")"
   echo "syncing kata → $version"
+  url="https://github.com/kata-containers/kata-containers/releases/download/${version}/kata-static-${version}-arm64.tar.xz"
+  tmp="$(mktemp -t macker-kata.XXXXXX)"
+  trap 'rm -f "$tmp"' EXIT
+  echo "downloading $url to compute SHA-256…"
+  curl -fsSL -o "$tmp" "$url"
+  sha256="$(shasum -a 256 "$tmp" | awk '{print $1}')"
+  rm -f "$tmp"
+  trap - EXIT
   write_pin_field kata "$version"
-  echo "updated $PIN"
+  write_pin_field kataSHA256 "$sha256"
+  echo "updated $PIN (kataSHA256=$sha256)"
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then

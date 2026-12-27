@@ -10,6 +10,8 @@ enum GuestProc {
         var memoryTotal: UInt64
         var networks: [String: Network]
         var pids: Int
+        var diskReadBytes: UInt64
+        var diskWriteBytes: UInt64
 
         struct Network: Sendable, Equatable {
             var rxBytes: UInt64
@@ -35,6 +37,13 @@ enum GuestProc {
           [ "$pid" = "$$" ] && continue
           printf '%s\\n' "$pid"
         done
+        printf '__IO__\\n'
+        io=$(cat /sys/fs/cgroup/io.stat 2>/dev/null || true)
+        if [ -n "$io" ]; then
+          printf '%s\\n' "$io"
+        else
+          cat /proc/diskstats 2>/dev/null || true
+        fi
         """
 
     /// One TSV row per process. Slim images often have no `ps`; this uses `/proc` only.
@@ -71,6 +80,7 @@ enum GuestProc {
         guard let stat = sections["STAT"], let mem = sections["MEM"] else { return nil }
         let cpu = parseStat(stat)
         let memory = parseMeminfo(mem)
+        let disk = parseDiskIO(sections["IO"] ?? "")
         return Snapshot(
             busyJiffies: cpu.busy,
             totalJiffies: cpu.total,
@@ -78,7 +88,9 @@ enum GuestProc {
             memoryUsage: memory.usage,
             memoryTotal: memory.total,
             networks: parseNetDev(sections["NET"] ?? ""),
-            pids: parseProcPids(sections["PIDS"] ?? "")
+            pids: parseProcPids(sections["PIDS"] ?? ""),
+            diskReadBytes: disk.read,
+            diskWriteBytes: disk.write
         )
     }
 
@@ -357,5 +369,36 @@ enum GuestProc {
             let name = line.trimmingCharacters(in: .whitespaces)
             return !name.isEmpty && name.allSatisfy(\.isNumber)
         }.count
+    }
+
+    /// Prefer cgroup `io.stat` (`rbytes` / `wbytes`). Fall back to `/proc/diskstats` sectors.
+    private static func parseDiskIO(_ text: String) -> (read: UInt64, write: UInt64) {
+        var read: UInt64 = 0
+        var write: UInt64 = 0
+        var sawCgroup = false
+        for line in text.split(whereSeparator: \.isNewline) {
+            let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !fields.isEmpty else { continue }
+            if fields.contains(where: { $0.hasPrefix("rbytes=") || $0.hasPrefix("wbytes=") }) {
+                sawCgroup = true
+                for field in fields {
+                    if field.hasPrefix("rbytes="), let value = UInt64(field.dropFirst(7)) {
+                        read &+= value
+                    } else if field.hasPrefix("wbytes="), let value = UInt64(field.dropFirst(7)) {
+                        write &+= value
+                    }
+                }
+            }
+        }
+        if sawCgroup { return (read, write) }
+        for line in text.split(whereSeparator: \.isNewline) {
+            let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard fields.count >= 10 else { continue }
+            let name = fields[2]
+            if name.hasPrefix("ram") || name.hasPrefix("loop") { continue }
+            if let sectorsRead = UInt64(fields[5]) { read &+= sectorsRead &* 512 }
+            if let sectorsWritten = UInt64(fields[9]) { write &+= sectorsWritten &* 512 }
+        }
+        return (read, write)
     }
 }

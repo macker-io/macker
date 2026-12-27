@@ -37,6 +37,14 @@ flowchart TB
 
 ---
 
+## Changing the default bridge IPv4 subnet
+
+In **Settings → Network**, enter a canonical private IPv4 network CIDR (for example `172.28.0.0/16`) and choose **Save for Restart**. The daemon requires space for a gateway and a container, and rejects overlaps with its other networks, reserved ranges (default vmnet NAT and K3s), and directly connected Mac networks. Choose a range that also avoids any routed LAN or VPN prefixes you use; checks of connected interfaces are not a full VPN route audit.
+
+All containers must be disconnected from the default bridge, even if stopped or daemon-managed. A pending change prevents new attachments to that bridge until restart or **Cancel Pending Change**. Saving does not restart the daemon or change live IPAM/routes. During the next startup the daemon rechecks the pending CIDR; if it cannot be applied, Settings shows the active value and the reason. Promotion preserves the bridge ID, IPv6 and other networks. The macOS proxy display is read-only.
+
+Local daemon API: `GET /macker/network/default-bridge` returns active and pending settings; `PUT` to the same path with `{"subnet":"172.28.0.0/16"}` stages a change; `DELETE /macker/network/default-bridge/pending` cancels one. A successful write returns the settings, not an indication that the CIDR is active.
+
 ## `bridge`: userspace gateway
 
 Default subnet `172.17.0.0/16`. Each MicroVM has one virtio-net whose peer is the in-process gateway, not a Linux bridge. Apple only exposes that NIC to userspace as a **datagram `socketpair`** (`VZFileHandleNetworkDeviceAttachment`): one fd goes to Virtualization.framework, the other is read by [`BridgeDataplane`](../Sources/ContainerEngine/BridgeDataplane.swift). [`NetworkGateway`](../Sources/ContainerEngine/NetworkGateway.swift) is the control plane (IPAM, records, ACL); it does not sit on the packet hot path.

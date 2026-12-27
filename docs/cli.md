@@ -54,7 +54,7 @@ Options are complete (no extra notes below) for: `pause`, `unpause`, `rename`, `
 
 ### `run` / `create`
 
-CLI options are wired. `--hostname` (`-h` on `run` / `create`) sets the container hostname. `--ip6` assigns static IPv6 on dual-stack bridge networks; `-p` supports bracketed IPv6 bindings such as `[::1]:8080:80`. `--network container:<name>` (and Compose `network_mode: service:…`) is rejected as not supported: each container is a separate MicroVM with its own kernel, so there is no network namespace to share; put the containers on one user-defined network instead. `macvlan` / `ipvlan` are not implemented. `--platform` must be `linux/arm64` (no x86_64 emulation); other platforms are rejected for `run`, `create` and `pull`. `--volume-driver` must be `local`. `--rm` and `--restart` conflict. Foreground `--rm` is removed by the CLI after wait; `-d --rm` uses engine AutoRemove. `--read-only` mounts the root filesystem read-only. `--sysctl`, `--ulimit`, and `--security-opt no-new-privileges` are applied in the guest. `--init` runs a minimal init as PID 1 (signal forwarding, zombie reaping). `--stop-signal` / `--stop-timeout` are used by `stop`. `-p` fails with Docker's `port is already allocated` when another running container holds the same host address and port.
+CLI options are wired. `--hostname` (`-h` on `run` / `create`) sets the container hostname. `--ip6` assigns static IPv6 on dual-stack bridge networks; `-p` supports bracketed IPv6 bindings such as `[::1]:8080:80`. `--network container:<name>` (and Compose `network_mode: service:…`) is rejected as not supported: each container is a separate MicroVM with its own kernel, so there is no network namespace to share; put the containers on one user-defined network instead. `macvlan` / `ipvlan` are not implemented. `pull`, `create` and `run` accept `--platform linux/arm64` and `--platform linux/amd64`. Downloading an amd64 image does not require Rosetta; starting it requires Linux Rosetta to be installed on the Mac. The MicroVM kernel is still ARM64. Without an explicit platform, create prefers the local ARM64 variant and falls back to a locally available amd64 variant. An explicit platform never silently selects a different variant. `--volume-driver` must be `local`. `--rm` and `--restart` conflict. Foreground `--rm` is removed by the CLI after wait; `-d --rm` uses engine AutoRemove. `--read-only` mounts the root filesystem read-only. `--sysctl`, `--ulimit`, and `--security-opt no-new-privileges` are applied in the guest. `--init` runs a minimal init as PID 1 (signal forwarding, zombie reaping). `--stop-signal` / `--stop-timeout` are used by `stop`. `-p` fails with Docker's `port is already allocated` when another running container holds the same host address and port.
 
 `--privileged`, `--cap-add` and `--cap-drop` are applied inside the container's own MicroVM with Docker's rules (default set, `ALL`, add-wins-over-drop, `unknown capability` errors): privileged gets every capability and no masked or read-only `/proc` / `/sys` paths, and the VM's devices are visible. The VM boundary is unchanged, so none of this reaches the Mac. `exec` inherits the container's set; `exec --privileged` gets all.
 
@@ -90,13 +90,17 @@ Rejected with an error naming the option (each container is its own MicroVM, so 
 
 ### `stats`
 
-No BLOCK I/O column (guest `/proc` has none). `--format` `.BlockIO` is always `0B / 0B`.
+BLOCK I/O comes from guest cgroup `io.stat`, falling back to `/proc/diskstats`.
 
 ### `commit`
 
 `--pause` is accepted and ignored (the snapshot goes through the guest and cannot freeze the MicroVM).
 
 ## Image
+
+### `images` / `image ls`
+
+`macker images` / `macker image ls` shows one row per tag. Use `macker image ls --tree alpine:3.24` to expand the platforms recorded in the local image index, with manifest IDs and sizes of locally stored content. Like Docker, the tree includes variants that haven't been downloaded (dimmed in a terminal, with `0B` when no content is stored). Listing does not contact the registry. Tree view doesn't combine with `--quiet`, `--digests`, `--no-trunc`, or `--format`. In the flat view, `--format '{{.Platforms}}'` lists only downloaded platforms. `macker image inspect --platform linux/amd64 <image>` inspects that downloaded variant; plain inspect prefers the native variant when available.
 
 ### `pull`
 
@@ -105,10 +109,6 @@ No BLOCK I/O column (guest `/proc` has none). `--format` `.BlockIO` is always `0
 ### `push`
 
 `--disable-content-trust` is accepted and unused (no image signing).
-
-### `images` / `image ls`
-
-Missing: `--tree`.
 
 ### `load`
 

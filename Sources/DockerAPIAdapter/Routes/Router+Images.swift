@@ -45,7 +45,7 @@ extension Router {
     func handleNamedImage(_ route: NamedImageRoute, request: HTTPRequest) async -> HTTPResponse {
         switch route {
         case .inspect(let name):
-            return await inspectImage(name)
+            return await inspectImage(name, platform: request.query["platform"])
         case .history(let name):
             return await imageHistory(name, request: request)
         case .exportOne(let name):
@@ -62,7 +62,10 @@ extension Router {
     func imagesJSON(_ request: HTTPRequest) async -> HTTPResponse {
         do {
             let filters = Self.parseFilters(request.query["filters"])
-            let images = try await engine.listImages(all: Self.queryFlag(request.query["all"]), filters: filters)
+            let images = try await engine.listImages(
+                all: Self.queryFlag(request.query["all"]), filters: filters,
+                includeManifests: Self.queryFlag(request.query["manifests"])
+            )
             return Self.jsonOK(images.map(DockerImageSummary.init))
         } catch {
             return Self.engineError(error)
@@ -228,9 +231,9 @@ extension Router {
         }
     }
 
-    func inspectImage(_ name: String) async -> HTTPResponse {
+    func inspectImage(_ name: String, platform: String?) async -> HTTPResponse {
         do {
-            return Self.jsonOK(DockerImageInspect(try await engine.inspectImage(name: name)))
+            return Self.jsonOK(DockerImageInspect(try await engine.inspectImage(name: name, platform: platform)))
         } catch {
             return Self.engineError(error)
         }
@@ -280,7 +283,7 @@ extension Router {
 
     static func progressStream(_ events: AsyncThrowingStream<ImagePullEvent, Error>) -> HTTPResponse {
         let (stream, continuation) = AsyncStream<ByteBuffer>.makeStream()
-        Task {
+        let task = Task {
             do {
                 for try await event in events {
                     continuation.yield(JSONBody.encodeLine(DockerProgressLine(event)))
@@ -293,7 +296,7 @@ extension Router {
         return HTTPResponse(
             status: 200,
             headers: [("Content-Type", "application/json")],
-            body: .stream(.init(stream))
+            body: .stream(.init(stream, onClose: { task.cancel() }))
         )
     }
 }

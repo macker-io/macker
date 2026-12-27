@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- C2 mirrored: stripe becomes &lt;, which reads as rewind in UI chrome. -->
+  <path d="M17.95 12 L21.8 7.7"/>
+  <path d="M17.95 12 L21.8 16.3"/>
+  <rect x="2.45" y="7.35" width="15.5" height="9.3" rx="4.65"/>
+  <path d="M12.95 9.4 L11.15 12 L12.95 14.6"/>
+  <circle cx="6.65" cy="11.2" r="0.75" fill="#111111" stroke="none"/>
+</svg>

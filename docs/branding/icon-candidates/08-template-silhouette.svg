@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Filled template: forked tail overlapping the capsule; chevron is a knockout. -->
+  <path fill="#111111" d="M6.6 12 L2.05 7.2 L4.2 12 L2.05 16.8 Z"/>
+  <path fill="#111111" fill-rule="evenodd" d="
+    M10.7 7.3 H16.35 A4.7 4.7 0 0 1 16.35 16.7 H10.7 A4.7 4.7 0 0 1 10.7 7.3 Z
+    M11.15 9.55 L13.2 12 L11.15 14.45 L10.2 14.45 L12.25 12 L10.2 9.55 Z
+  "/>
+</svg>

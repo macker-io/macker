@@ -58,6 +58,7 @@ public struct EngineContainerSummary: Sendable {
 public struct EngineContainerCreateSpec: Sendable {
     public var name: String?
     public var image: String
+    public var platform: String?
     public var hostname: String
     public var user: String
     public var env: [String]
@@ -104,6 +105,7 @@ public struct EngineContainerCreateSpec: Sendable {
     public init(
         name: String? = nil,
         image: String,
+        platform: String? = nil,
         hostname: String = "",
         user: String = "",
         env: [String] = [],
@@ -145,6 +147,7 @@ public struct EngineContainerCreateSpec: Sendable {
     ) {
         self.name = name
         self.image = image
+        self.platform = platform
         self.hostname = hostname
         self.user = user
         self.env = env
@@ -202,6 +205,8 @@ public struct EngineContainer: Sendable, Codable {
     public var name: String
     public var image: String
     public var imageID: String
+    /// Selected image platform. Older records without this field are native.
+    public var imagePlatform: String?
     public var command: [String]
     public var env: [String]
     public var workingDir: String
@@ -228,7 +233,7 @@ public struct EngineContainer: Sendable, Codable {
     public var health: EngineHealthState?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, image, imageID, command, env, workingDir, user, hostname, labels
+        case id, name, image, imageID, imagePlatform, command, env, workingDir, user, hostname, labels
         case state, created, startedAt, finishedAt, exitCode, autoRemove, memory, nanoCpus
         case networkMode, tty, openStdin, stdinOnce, mounts, endpoints, portBindings, exposedPorts, run, health
     }
@@ -238,6 +243,7 @@ public struct EngineContainer: Sendable, Codable {
         name: String,
         image: String,
         imageID: String,
+        imagePlatform: String? = nil,
         command: [String],
         env: [String],
         workingDir: String,
@@ -267,6 +273,7 @@ public struct EngineContainer: Sendable, Codable {
         self.name = name
         self.image = image
         self.imageID = imageID
+        self.imagePlatform = imagePlatform
         self.command = command
         self.env = env
         self.workingDir = workingDir
@@ -299,6 +306,7 @@ public struct EngineContainer: Sendable, Codable {
         name = try c.decode(String.self, forKey: .name)
         image = try c.decode(String.self, forKey: .image)
         imageID = try c.decode(String.self, forKey: .imageID)
+        imagePlatform = try c.decodeIfPresent(String.self, forKey: .imagePlatform)
         command = try c.decode([String].self, forKey: .command)
         env = try c.decode([String].self, forKey: .env)
         workingDir = try c.decode(String.self, forKey: .workingDir)
@@ -339,6 +347,10 @@ public struct EngineContainer: Sendable, Codable {
             return "Up \(Self.humanDuration(since: startedAt ?? created))\(Self.healthSuffix(health?.status))"
         case "paused":
             return "Up \(Self.humanDuration(since: startedAt ?? created)) (Paused)"
+        case "restarting":
+            let body = "Restarting (\(exitCode))"
+            guard let finishedAt else { return body }
+            return "\(body) \(Self.humanDuration(since: finishedAt)) ago"
         case "dead":
             return "Dead"
         default:
@@ -423,6 +435,8 @@ public struct EngineContainerStats: Sendable {
     public var memoryLimit: UInt64
     public var networks: [String: EngineNetworkIO]
     public var pids: Int
+    public var diskReadBytes: UInt64
+    public var diskWriteBytes: UInt64
 }
 
 public struct EngineNetworkIO: Sendable {

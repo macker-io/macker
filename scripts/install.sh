@@ -106,7 +106,8 @@ remove_profile_line() {
     { print }
     END { if (pending) print "# macker — CLI prefix" }
   ' "$file" >"$tmp"
-  mv "$tmp" "$file"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
 }
 
 # Only the two wrappers and private Macker directories belong to the CLI package.
@@ -240,65 +241,228 @@ with open(dest, "wb") as fh:
 PY
 }
 
-restore_service_plist() {
-  backup="$1"
-  if [ -n "$backup" ] && [ -f "$backup" ]; then
-    if ! mv -f "$backup" "$PLIST"; then
-      echo "failed to restore prior LaunchAgent plist (backup left at $backup)" >&2
-      return 1
+# Owned package targets; backups live outside WORKDIR so EXIT cannot lose them.
+# Functions below are often called under `if ! ...` (errexit disabled) — check every status.
+OWNED_PATHS="libexec/macker share/macker bin/macker bin/mackerd"
+PAYLOAD_BACKUP=""
+PLIST_BACKUP=""
+# Set when start_service has replaced (or removed) the live plist; guides fresh cleanup.
+SERVICE_PLIST_REPLACED=0
+# Captured via launchctl print before bootout; guides rollback load without enable.
+PRIOR_SERVICE_LOADED=0
+
+backup_owned_payload() {
+  PAYLOAD_BACKUP=""
+  any=0
+  for path in $OWNED_PATHS; do
+    if [ -e "$PREFIX/$path" ] || [ -L "$PREFIX/$path" ]; then
+      any=1
+      break
     fi
-    if ! launchctl bootstrap "$gui" "$PLIST"; then
-      echo "restored LaunchAgent plist but failed to load prior ${LABEL}" >&2
-      return 1
+  done
+  [ "$any" = 1 ] || return 0
+  # Assign only after mktemp succeeds with a nonempty directory path — never copy into "".
+  bak="$(mktemp -d "${TMPDIR:-/tmp}/macker-payload-bak.XXXXXX")" || {
+    echo "failed to create package backup directory" >&2
+    return 1
+  }
+  if [ -z "$bak" ] || [ ! -d "$bak" ]; then
+    echo "failed to create package backup directory" >&2
+    return 1
+  fi
+  PAYLOAD_BACKUP="$bak"
+  for path in $OWNED_PATHS; do
+    if [ -e "$PREFIX/$path" ] || [ -L "$PREFIX/$path" ]; then
+      if ! mkdir -p "$PAYLOAD_BACKUP/$(dirname "$path")"; then
+        echo "failed to backup prior package files (partial backup left at $PAYLOAD_BACKUP)" >&2
+        return 1
+      fi
+      if ! cp -R "$PREFIX/$path" "$PAYLOAD_BACKUP/$path"; then
+        echo "failed to backup prior package files (partial backup left at $PAYLOAD_BACKUP)" >&2
+        return 1
+      fi
     fi
-    launchctl enable "$gui/${LABEL}" 2>/dev/null || true
-    launchctl kickstart -k "$gui/${LABEL}" 2>/dev/null || true
+  done
+  return 0
+}
+
+# Remove one live owned path; require it absent afterward (no nesting on later mv).
+clear_owned_destination() {
+  target="$1"
+  kind="$2"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    if [ "$kind" = "dir" ]; then
+      if ! rm -rf "$target"; then
+        echo "failed to remove $target during rollback (backup left at ${PAYLOAD_BACKUP:-none})" >&2
+        return 1
+      fi
+    else
+      if ! rm -f "$target"; then
+        echo "failed to remove $target during rollback (backup left at ${PAYLOAD_BACKUP:-none})" >&2
+        return 1
+      fi
+    fi
+  fi
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    echo "failed to clear $target before restore (backup left at ${PAYLOAD_BACKUP:-none})" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Restore prior owned files, or remove newly placed targets on a fresh install.
+# On any failure leaves PAYLOAD_BACKUP intact for manual recovery.
+restore_owned_payload() {
+  if ! clear_owned_destination "$PREFIX/bin/macker" file; then
+    return 1
+  fi
+  if ! clear_owned_destination "$PREFIX/bin/mackerd" file; then
+    return 1
+  fi
+  if ! clear_owned_destination "$PREFIX/libexec/macker" dir; then
+    return 1
+  fi
+  if ! clear_owned_destination "$PREFIX/share/macker" dir; then
+    return 1
+  fi
+  if [ -z "$PAYLOAD_BACKUP" ] || [ ! -d "$PAYLOAD_BACKUP" ]; then
+    PAYLOAD_BACKUP=""
     return 0
   fi
-  rm -f "$PLIST"
-  return 1
+  for path in $OWNED_PATHS; do
+    if [ -e "$PAYLOAD_BACKUP/$path" ] || [ -L "$PAYLOAD_BACKUP/$path" ]; then
+      if ! mkdir -p "$PREFIX/$(dirname "$path")"; then
+        echo "failed to restore prior package files (backup left at $PAYLOAD_BACKUP)" >&2
+        return 1
+      fi
+      # Exact destination must be absent — otherwise mv nests into an existing directory.
+      if [ -e "$PREFIX/$path" ] || [ -L "$PREFIX/$path" ]; then
+        echo "failed to restore prior package files: $PREFIX/$path still present (backup left at $PAYLOAD_BACKUP)" >&2
+        return 1
+      fi
+      if ! mv -f "$PAYLOAD_BACKUP/$path" "$PREFIX/$path"; then
+        echo "failed to restore prior package files (backup left at $PAYLOAD_BACKUP)" >&2
+        return 1
+      fi
+    fi
+  done
+  rm -rf "$PAYLOAD_BACKUP"
+  PAYLOAD_BACKUP=""
+  return 0
+}
+
+discard_payload_backup() {
+  if [ -n "$PAYLOAD_BACKUP" ] && [ -d "$PAYLOAD_BACKUP" ]; then
+    rm -rf "$PAYLOAD_BACKUP"
+  fi
+  PAYLOAD_BACKUP=""
+}
+
+start_prior_service() {
+  # Only reload if launchctl print showed the agent was loaded before bootout.
+  if [ "$PRIOR_SERVICE_LOADED" != "1" ]; then
+    return 0
+  fi
+  if ! launchctl bootstrap "$gui" "$PLIST"; then
+    echo "restored package files and LaunchAgent plist but failed to load prior ${LABEL}" >&2
+    return 1
+  fi
+  # Do not enable on rollback — preserve prior disabled/enabled domain state.
+  launchctl kickstart -k "$gui/${LABEL}" 2>/dev/null || true
+  return 0
+}
+
+# After a failed live swap or failed bootstrap: payload first, then plist, then old agent.
+rollback_install() {
+  if ! restore_owned_payload; then
+    if [ -n "$PLIST_BACKUP" ] && [ -f "$PLIST_BACKUP" ]; then
+      echo "prior LaunchAgent plist backup left at $PLIST_BACKUP" >&2
+    fi
+    return 1
+  fi
+  if [ -n "$PLIST_BACKUP" ] && [ -f "$PLIST_BACKUP" ]; then
+    if [ -e "$PLIST" ] || [ -L "$PLIST" ]; then
+      if ! rm -f "$PLIST"; then
+        echo "failed to restore prior LaunchAgent plist (backup left at $PLIST_BACKUP)" >&2
+        return 1
+      fi
+    fi
+    if [ -e "$PLIST" ] || [ -L "$PLIST" ]; then
+      echo "failed to restore prior LaunchAgent plist: destination still present (backup left at $PLIST_BACKUP)" >&2
+      return 1
+    fi
+    if ! mv -f "$PLIST_BACKUP" "$PLIST"; then
+      echo "failed to restore prior LaunchAgent plist (backup left at $PLIST_BACKUP)" >&2
+      return 1
+    fi
+    PLIST_BACKUP=""
+    if ! start_prior_service; then
+      return 1
+    fi
+    return 0
+  fi
+  PLIST_BACKUP=""
+  # Fresh install that already replaced the plist: drop the new agent file.
+  # If start_service failed before touching the live plist, leave it alone.
+  if [ "$SERVICE_PLIST_REPLACED" = "1" ]; then
+    if ! rm -f "$PLIST"; then
+      echo "failed to remove LaunchAgent plist after failed install" >&2
+      return 1
+    fi
+  fi
+  return 0
 }
 
 # Install an already-prepared+linted staged plist. Does not write or lint.
+# On failure leaves PLIST_BACKUP set for rollback_install (no bootstrap of old agent here).
 start_service() {
   staged="$1"
-  mkdir -p "$HOME/Library/LaunchAgents"
-  backup=""
+  if ! mkdir -p "$HOME/Library/LaunchAgents"; then
+    echo "failed to create LaunchAgents directory" >&2
+    return 1
+  fi
+  PLIST_BACKUP=""
+  SERVICE_PLIST_REPLACED=0
+  PRIOR_SERVICE_LOADED=0
+  if launchctl print "$gui/${LABEL}" >/dev/null 2>&1; then
+    PRIOR_SERVICE_LOADED=1
+  fi
   if [ -f "$PLIST" ]; then
     # Backup stays outside WORKDIR so EXIT trap cannot lose the sole copy.
-    backup="$(mktemp "${TMPDIR:-/tmp}/macker-plist-bak.XXXXXX")"
-    if ! cp "$PLIST" "$backup"; then
+    # Assign PLIST_BACKUP only after mktemp yields a nonempty path.
+    bak="$(mktemp "${TMPDIR:-/tmp}/macker-plist-bak.XXXXXX")" || {
+      echo "failed to backup LaunchAgent plist" >&2
+      return 1
+    }
+    if [ -z "$bak" ] || [ ! -f "$bak" ]; then
       echo "failed to backup LaunchAgent plist" >&2
       return 1
     fi
+    if ! cp "$PLIST" "$bak"; then
+      rm -f "$bak"
+      echo "failed to backup LaunchAgent plist" >&2
+      return 1
+    fi
+    PLIST_BACKUP="$bak"
   fi
   bootout_service
   if ! mv -f "$staged" "$PLIST"; then
     rm -f "$staged"
-    if [ -n "$backup" ] && [ -f "$backup" ]; then
-      if ! restore_service_plist "$backup"; then
-        echo "failed to install LaunchAgent plist" >&2
-        return 1
-      fi
-    fi
+    # bootout already ran; restore from backup via rollback_install when present.
+    SERVICE_PLIST_REPLACED=1
     echo "failed to install LaunchAgent plist" >&2
     return 1
   fi
+  SERVICE_PLIST_REPLACED=1
   if ! launchctl bootstrap "$gui" "$PLIST"; then
-    if [ -n "$backup" ] && [ -f "$backup" ]; then
-      if ! restore_service_plist "$backup"; then
-        echo "failed to load LaunchAgent ${LABEL}" >&2
-        return 1
-      fi
-    else
-      rm -f "$PLIST"
-    fi
     echo "failed to load LaunchAgent ${LABEL}" >&2
     return 1
   fi
-  rm -f "$backup"
+  rm -f "$PLIST_BACKUP"
+  PLIST_BACKUP=""
   launchctl enable "$gui/${LABEL}" 2>/dev/null || true
   launchctl kickstart -k "$gui/${LABEL}" 2>/dev/null || true
+  return 0
 }
 
 ensure_path() {
@@ -347,20 +511,53 @@ if [ "$NO_SERVICE" != "1" ]; then
 fi
 
 # Live payload swap — only after plist prepare/lint succeeded (or --no-service).
-rm -rf "$PREFIX/libexec/macker" "$PREFIX/share/macker"
-for path in libexec/macker share/macker bin/macker bin/mackerd; do
-  mv -f "$stage/$path" "$PREFIX/$path"
+# Backup prior owned files first so failed swap/bootstrap can restore them.
+if ! backup_owned_payload; then
+  exit 1
+fi
+
+# Live rm/mv/chmod failures restore from PAYLOAD_BACKUP (keep backup if restore fails).
+abort_live_payload() {
+  echo "$1" >&2
+  if ! restore_owned_payload; then
+    echo "rollback incomplete after failed package install" >&2
+    exit 1
+  fi
+  exit 1
+}
+
+if ! rm -rf "$PREFIX/libexec/macker" "$PREFIX/share/macker"; then
+  abort_live_payload "failed to replace package directories in $PREFIX"
+fi
+for path in $OWNED_PATHS; do
+  if ! mv -f "$stage/$path" "$PREFIX/$path"; then
+    abort_live_payload "failed to install package files into $PREFIX"
+  fi
 done
-chmod 755 "$PREFIX/bin/macker" "$PREFIX/bin/mackerd"
-chmod 755 "$PREFIX/libexec/macker/macker" "$PREFIX/libexec/macker/mackerd"
-if [ -x "$PREFIX/libexec/macker/macker-helper" ]; then
-  chmod 755 "$PREFIX/libexec/macker/macker-helper"
+if ! chmod 755 "$PREFIX/bin/macker" "$PREFIX/bin/mackerd"; then
+  abort_live_payload "failed to set permissions on installed binaries"
+fi
+if ! chmod 755 "$PREFIX/libexec/macker/macker" "$PREFIX/libexec/macker/mackerd"; then
+  abort_live_payload "failed to set permissions on installed binaries"
+fi
+if [ -f "$PREFIX/libexec/macker/macker-helper" ]; then
+  if ! chmod 755 "$PREFIX/libexec/macker/macker-helper"; then
+    abort_live_payload "failed to set permissions on macker-helper"
+  fi
 fi
 
 if [ "$NO_SERVICE" != "1" ]; then
-  start_service "$STAGED_PLIST"
+  if ! start_service "$STAGED_PLIST"; then
+    if ! rollback_install; then
+      echo "rollback incomplete after failed LaunchAgent load" >&2
+      exit 1
+    fi
+    exit 1
+  fi
+  discard_payload_backup
   echo "LaunchAgent ${LABEL} loaded"
 else
+  discard_payload_backup
   echo "start the daemon: ${PREFIX_ABS}/bin/mackerd"
 fi
 

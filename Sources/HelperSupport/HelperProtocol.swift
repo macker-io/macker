@@ -81,12 +81,12 @@ public struct HelperRequest: Codable, Sendable, Equatable {
                 address: try HelperNetText.requireIPv4(address, field: "address"),
                 peer: try HelperNetText.requireIPv4(peer, field: "peer"),
                 prefix: try HelperNetText.requirePrefix(prefix),
-                routes: try (self.routes ?? []).map { try HelperNetText.requireAnyCIDR($0) }
+                routes: try (self.routes ?? []).map { try HelperNetText.requirePrivateCIDR($0) }
             )
         case .addRoute:
             return .addRoute(
                 interface: try HelperNetText.requireUtun(interface),
-                subnet: try HelperNetText.requireAnyCIDR(subnet)
+                subnet: try HelperNetText.requirePrivateCIDR(subnet)
             )
         case .addAddress:
             let addr = try HelperNetText.requireIP(address, field: "address")
@@ -229,5 +229,42 @@ public enum HelperNetText: Sendable {
             throw HelperError.invalidRequest("subnet must be IPv4 or IPv6 CIDR")
         }
         return value
+    }
+
+    public static func isPrivateCIDR(_ value: String) -> Bool {
+        let parts = value.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let prefix = Int(parts[1]) else { return false }
+        let ipText = String(parts[0])
+        var v4 = in_addr()
+        if ipText.withCString({ inet_pton(AF_INET, $0, &v4) == 1 }) {
+            guard (8...32).contains(prefix) else { return false }
+            let ip = UInt32(bigEndian: v4.s_addr)
+            let o1 = (ip >> 24) & 0xff
+            let o2 = (ip >> 16) & 0xff
+            if o1 == 10 { return prefix >= 8 }
+            if o1 == 172 && (16...31).contains(o2) { return prefix >= 12 }
+            if o1 == 192 && o2 == 168 { return prefix >= 16 }
+            if o1 == 100 && (64...127).contains(o2) { return prefix >= 10 }
+            if o1 == 169 && o2 == 254 { return prefix >= 16 }
+            return false
+        }
+        var v6 = in6_addr()
+        if ipText.withCString({ inet_pton(AF_INET6, $0, &v6) == 1 }) {
+            guard (7...128).contains(prefix) else { return false }
+            let bytes = withUnsafeBytes(of: v6) { Array($0) }
+            // ULA fc00::/7 or link-local fe80::/10
+            if (bytes[0] & 0xfe) == 0xfc { return prefix >= 7 }
+            if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return prefix >= 10 }
+            return false
+        }
+        return false
+    }
+
+    static func requirePrivateCIDR(_ value: String?) throws -> String {
+        let cidr = try requireAnyCIDR(value)
+        guard isPrivateCIDR(cidr) else {
+            throw HelperError.invalidRequest("subnet must be a private RFC 1918/ULA CIDR")
+        }
+        return cidr
     }
 }

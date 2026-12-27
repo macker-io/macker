@@ -33,7 +33,7 @@ struct ImagesView: View {
             case .name:
                 let comparison = lhs.name.localizedStandardCompare(rhs.name)
                 if comparison != .orderedSame { return comparison == .orderedAscending }
-                let tagComparison = lhs.tag.localizedStandardCompare(rhs.tag)
+                let tagComparison = (lhs.tag ?? "—").localizedStandardCompare(rhs.tag ?? "—")
                 if tagComparison != .orderedSame { return tagComparison == .orderedAscending }
             case .largest:
                 if lhs.size != rhs.size { return lhs.size > rhs.size }
@@ -47,192 +47,93 @@ struct ImagesView: View {
         var id: Self { self }
     }
 
-    private struct Deletion {
-        let reference: String
-        let isTag: Bool
-    }
-
     @State private var usage = Usage.all
     @State private var sort = SortOrder.newest
     @State private var addImage: AddImage?
     @State private var rootfsArchive: URL?
-    @State private var deletion: Deletion?
+    @Binding var deletion: ImageDeletion?
 
-    private var canModify: Bool { model.connection.isConnected && model.imageOperation == nil }
-    private var selected: ImageRow? { rows.first { $0.id == model.selectedResourceID } }
+    private var canModify: Bool { model.canModifyResources }
     private var rows: [ImageRow] {
         model.images.filter { usage.includes($0) && $0.matches(model.search) }
             .sorted(by: sort.precedes)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            controls
-            Divider()
-
-            if let operation = model.imageOperation {
-                HStack(spacing: 10) {
-                    if let fraction = model.imageProgress?.fraction {
-                        ProgressView(value: fraction).frame(width: 90)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(model.imageProgress?.message ?? operation)
-                        .lineLimit(1)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .font(.callout)
-                .padding(10)
-                Divider()
-            }
-
-            imageList
-        }
-        .onChange(of: rows.map(\.id)) { _, ids in
-            if let selected = model.selectedResourceID, !ids.contains(selected) {
-                model.selectedResourceID = nil
-            }
-        }
-        .sheet(item: $addImage) { kind in
-            ImageSourceSheet(archive: kind == .rootfs ? rootfsArchive : nil) { operation in
-                model.performImageOperation(operation)
-            }
-        }
-        .alert(
-            deletion?.isTag == true ? "Remove Image Tag?" : "Delete Image?",
-            isPresented: deletionPresented,
-            presenting: deletion
-        ) { item in
-            Button("Cancel", role: .cancel) {}
-            Button(item.isTag ? "Remove Tag" : "Delete", role: .destructive) {
-                model.performImageOperation(.delete(item.reference))
-            }
-        } message: { item in
-            Text(ImageReferenceDisplay.shortened(item.reference))
-        }
-        .alert("Image Operation Failed", isPresented: errorPresented) {
-            Button("OK") { model.imageError = nil }
-        } message: {
-            Text(model.imageError ?? "")
-        }
-    }
-
-    private var deletionPresented: Binding<Bool> {
-        Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } })
-    }
-
-    private var errorPresented: Binding<Bool> {
-        Binding(get: { model.imageError != nil }, set: { if !$0 { model.imageError = nil } })
-    }
-
-    private var controls: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                usagePicker
-                imageCount
-                Spacer(minLength: 0)
-                controlMenus
-            }
-            HStack(spacing: 10) {
-                usagePicker
-                Spacer(minLength: 0)
-                controlMenus
-                    .labelStyle(.iconOnly)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                usagePicker
-                HStack {
-                    imageCount
-                    Spacer(minLength: 0)
-                    controlMenus.labelStyle(.iconOnly)
-                }
-            }
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-    }
-
-    private var usagePicker: some View {
-        Picker("Usage", selection: $usage) {
-            ForEach(Usage.allCases, id: \.self) { filter in
-                Text(filter.rawValue).tag(filter)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-    }
-
-    private var imageCount: some View {
-        Text(rows.count == 1 ? "1 image" : "\(rows.count) images")
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-            .fixedSize()
-    }
-
-    private var controlMenus: some View {
-        HStack(spacing: 6) {
-            Menu {
-                Picker("Sort By", selection: $sort) {
-                    ForEach(SortOrder.allCases, id: \.self) { option in
-                        Text(option.rawValue).tag(option)
-                    }
-                }
-                Divider()
-                if let selected { imageActions(selected) }
-            } label: {
-                Label("Options", systemImage: "ellipsis.circle")
-            }
-            .help("Sort images or manage the selected image")
-
-            Menu {
-                Button("Pull from Registry…", systemImage: "arrow.down.circle") { addImage = .pull }
-                Button("Load Image Archive…", systemImage: "archivebox") {
-                    if let file = chooseArchive() { model.performImageOperation(.load(file)) }
-                }
-                Button("Import Root Filesystem…", systemImage: "folder.badge.plus") {
-                    if let file = chooseArchive() {
-                        rootfsArchive = file
-                        addImage = .rootfs
-                    }
-                }
-            } label: {
-                Label("Add Image", systemImage: "plus")
-            }
-            .disabled(!canModify)
-            .help("Pull or import an image")
-        }
-        .fixedSize()
-    }
-
-    private var imageList: some View {
         let rows = self.rows
-        let lastID = rows.last?.id
-        return List(rows, selection: $model.selectedResourceID) { image in
-            ImageListRow(image: image)
-                .listRowSeparator(.hidden)
-                .overlay(alignment: .bottom) {
-                    if image.id != lastID {
-                        Divider()
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+        imageList(rows)
+            .modifier(ResourceHeader(
+                kind: .images, subtitle: rows.count == 1 ? Text("1 image") : Text("\(rows.count) images"),
+                search: $model.search
+            ) {
+                addMenu
+                viewOptions
+            })
+            .onChange(of: rows.map(\.id)) { _, ids in
+                if let selected = model.selectedResourceID, !ids.contains(selected) {
+                    model.selectedResourceID = nil
                 }
-                // Keep padding inside the row so the divider meets the native selection edge.
-                .listRowInsets(.vertical, 0)
-                .tag(image.id)
+            }
+            .sheet(item: $addImage) { kind in
+                ImageSourceSheet(archive: kind == .rootfs ? rootfsArchive : nil, canSubmit: canModify) { operation in
+                    model.performImageOperation(operation)
+                }
+            }
+    }
+
+    private var viewOptions: some View {
+        Menu {
+            Picker("Show Images", selection: $usage) {
+                ForEach(Usage.allCases, id: \.self) { filter in
+                    Text(filter.rawValue).tag(filter)
+                }
+            }
+            .pickerStyle(.inline)
+
+            Picker("Sort By", selection: $sort) {
+                ForEach(SortOrder.allCases, id: \.self) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+        } label: {
+            Label(
+                "Image View Options",
+                systemImage: usage == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+            )
+        }
+        .help("Filter and sort images")
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button("Pull from Registry…", systemImage: "arrow.down.circle") { addImage = .pull }
+            Button("Load Image Archive…", systemImage: "archivebox") {
+                if let file = chooseArchive() { model.performImageOperation(.load(file)) }
+            }
+            Button("Import Root Filesystem…", systemImage: "folder.badge.plus") {
+                if let file = chooseArchive() {
+                    rootfsArchive = file
+                    addImage = .rootfs
+                }
+            }
+        } label: {
+            Label("Add Image", systemImage: "plus")
+        }
+        .disabled(!canModify)
+        .help("Pull or import an image")
+    }
+
+    private func imageList(_ rows: [ImageRow]) -> some View {
+        List(selection: $model.selectedResourceID) {
+            ForEach(rows) { image in
+                ImageListRow(image: image, canModify: canModify) { deletion = $0 }
+                    .tag(image.id)
+            }
         }
         .listStyle(.inset)
         .contextMenu(forSelectionType: String.self) { selection in
             if let id = selection.first, let image = rows.first(where: { $0.id == id }) {
-                imageActions(image)
-            }
-        } primaryAction: { selection in
-            if let id = selection.first {
-                model.selectedResourceID = id
-                model.showsInspector = true
+                ImageResourceActions(image: image, model: model, deletion: $deletion)
             }
         }
         .overlay {
@@ -246,7 +147,35 @@ struct ImagesView: View {
         }
     }
 
-    @ViewBuilder private func imageActions(_ image: ImageRow) -> some View {
+    private func chooseArchive() -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.tarArchive, .gzip]
+        panel.canChooseDirectories = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+struct ImageDeletion {
+    let reference: String
+    let isTag: Bool
+    let platforms: [String]
+}
+
+private extension ImageRow {
+    var deletionRequest: ImageDeletion? {
+        guard !inUse, references.count <= 1 else { return nil }
+        return ImageDeletion(reference: references.first?.id ?? id, isTag: false, platforms: platforms)
+    }
+}
+
+struct ImageResourceActions: View {
+    let image: ImageRow
+    let model: DesktopModel
+    @Binding var deletion: ImageDeletion?
+
+    private var canModify: Bool { model.canModifyResources }
+
+    var body: some View {
         if image.references.count == 1, let reference = image.references.first {
             Button("Copy Tag") { copy(reference.id) }
         } else if !image.references.isEmpty {
@@ -264,29 +193,20 @@ struct ImagesView: View {
             Menu("Remove Tag") {
                 ForEach(image.references) { reference in
                     Button(reference.displayReference, role: .destructive) {
-                        deletion = Deletion(reference: reference.id, isTag: true)
+                        deletion = ImageDeletion(reference: reference.id, isTag: true, platforms: [])
                     }
                 }
             }
             .disabled(!canModify || image.inUse)
         } else {
-            Button("Delete…", role: .destructive) {
-                deletion = Deletion(reference: image.references.first?.id ?? image.id, isTag: false)
-            }
-            .disabled(!canModify || image.inUse)
+            Button("Delete…", role: .destructive) { deletion = image.deletionRequest }
+                .disabled(!canModify || image.deletionRequest == nil)
         }
     }
 
     private func copy(_ value: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
-    }
-
-    private func chooseArchive() -> URL? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.tarArchive, .gzip]
-        panel.canChooseDirectories = false
-        return panel.runModal() == .OK ? panel.url : nil
     }
 
     private func export(_ image: ImageRow) {
@@ -301,105 +221,106 @@ struct ImagesView: View {
 
 struct ImageListRow: View {
     let image: ImageRow
+    let canModify: Bool
+    let requestDeletion: (ImageDeletion) -> Void
+
+    private var deleteHelp: String {
+        if image.inUse { return "Image is referenced by a container" }
+        if image.references.count > 1 { return "Remove extra tags before deleting this image" }
+        return "Delete"
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "square.stack")
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(image.name)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(image.name)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    usageStatus
+        ResourceListRow(
+            icon: imageIcon
+                .help("\(image.containerCount) containers reference this image, including stopped containers."),
+            title: imageTitle,
+            subtitle: sizeAndAgeText
+        ) {
+            HStack(spacing: 4) {
+                if let first = image.platforms.first, first != image.runtimePlatform || image.platforms.count > 1 {
+                    HStack(spacing: 4) {
+                        ForEach(image.platforms.prefix(2), id: \.self) { platform in
+                            PlatformTag(text: image.platformLabel(platform), tint: PlatformTag.color(for: platform))
+                        }
+                        if image.platforms.count > 2 {
+                            PlatformTag(text: "+\(image.platforms.count - 2)", tint: .secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Platforms: \(image.platformText)")
+                    .help(image.platformText)
                 }
-
-                metadata
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(image.shortID)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .help(image.id)
-                    .accessibilityLabel("Image ID \(image.shortID)")
+                let deletion = image.deletionRequest
+                resourceRowIconButton("trash", help: deleteHelp, label: "Delete \(image.name)", enabled: canModify && deletion != nil) {
+                    if let deletion { requestDeletion(deletion) }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+        .help(image.references.isEmpty ? image.name : image.references.map(\.displayReference).joined(separator: "\n"))
+        .accessibilityValue(image.inUse ? Text("In Use") : Text("Unused"))
     }
 
-    @ViewBuilder private var metadata: some View {
-        if image.references.isEmpty && image.platform == nil {
-            sizeAndAge
+    @ViewBuilder private var imageIcon: some View {
+        if let asset = image.iconAssetName {
+            Image(asset)
+                .resizable()
+                .scaledToFit()
+                .saturation(image.inUse ? 1 : 0)
+                .opacity(image.inUse ? 1 : 0.55)
         } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    tagAndPlatform.fixedSize(horizontal: true, vertical: false)
-                    separator
-                    sizeAndAge.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    tagAndPlatform
-                    sizeAndAge
-                }
-            }
+            Image(systemName: "square.stack")
+                .font(.system(size: 20))
+                .foregroundStyle(image.inUse ? Color.accentColor : Color.secondary.opacity(0.7))
         }
     }
 
-    private var tagAndPlatform: some View {
-        HStack(spacing: 6) {
-            if !image.references.isEmpty {
-                Text(image.tag)
-                    .lineLimit(1)
-                    .help(image.references.map(\.id).joined(separator: "\n"))
-                    .accessibilityLabel("Tag \(image.tag)")
-                if image.platform != nil { separator }
-            }
-            if let platform = image.platform {
-                Text(platform)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-            }
-        }
+    private var imageTitle: Text {
+        let name = Text(verbatim: image.name).fontWeight(.medium)
+        guard let tag = image.tag else { return name }
+        let suffix = Text(verbatim: ":\(tag)").foregroundStyle(.secondary)
+        return Text("\(name)\(suffix)")
     }
 
-    private var sizeAndAge: some View {
-        HStack(spacing: 6) {
-            Text(ByteCountFormatter.string(fromByteCount: image.size, countStyle: .file))
-                .monospacedDigit()
-            if let date = image.createdAt {
-                separator
-                Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                    .help(date.formatted(date: .abbreviated, time: .shortened))
-            }
-        }
-        .lineLimit(1)
+    private var sizeAndAgeText: String {
+        let size = ByteCountFormatter.string(fromByteCount: image.size, countStyle: .file)
+        guard let date = image.createdAt else { return size }
+        let age = date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        return "\(size) · \(age)"
     }
+}
 
-    private var separator: some View {
-        Text("·").accessibilityHidden(true)
-    }
+private struct PlatformTag: View {
+    let text: String
+    let tint: Color
 
-    private var usageStatus: some View {
-        Label(image.inUse ? "In Use" : "Unused", systemImage: image.inUse ? "circle.fill" : "circle")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+    var body: some View {
+        Text(verbatim: text)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.17), in: Capsule())
+            .overlay { Capsule().strokeBorder(tint.opacity(0.35)) }
             .fixedSize()
-            .help("\(image.containerCount) containers reference this image, including stopped containers.")
+    }
+
+    static func color(for platform: String) -> Color {
+        switch platform.split(separator: "/").dropFirst().first {
+        case "arm64": .teal
+        case "amd64": .indigo
+        case "arm": .green
+        case "386": .orange
+        default: .secondary
+        }
     }
 }
 
 private struct ImageSourceSheet: View {
     let archive: URL?
+    let canSubmit: Bool
     let submit: (DesktopDaemonClient.ImageOperation) -> Void
-    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focusedReference: Bool
     @State private var reference = ""
     @State private var platform = ""
     @State private var customPlatform = ""
@@ -411,43 +332,70 @@ private struct ImageSourceSheet: View {
         return value.isEmpty ? nil : value
     }
 
+    private var platformTitle: String {
+        switch platform {
+        case "": "Auto"
+        case "custom": "Custom…"
+        default: platform
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(archive == nil ? "Pull Image" : "Import Root Filesystem").font(.headline)
-            Form {
+        AppDialog(
+            title: archive == nil ? "Pull Image" : "Import Root Filesystem",
+            symbol: archive == nil ? "arrow.down.circle" : "folder.badge.plus",
+            primaryTitle: archive == nil ? "Pull" : "Import",
+            message: archive == nil ? "Download an image from a container registry." : "Create an image from a filesystem archive.",
+            canConfirm: canSubmit && !name.isEmpty && (platform != "custom" || selectedPlatform != nil),
+            onConfirm: confirm
+        ) {
+            AppDialogForm {
                 if let archive {
-                    LabeledContent("Archive", value: archive.lastPathComponent)
-                    TextField("Repository", text: $reference, prompt: Text("my-image"))
-                    TextField("Tag", text: $tag, prompt: Text("latest"))
-                    TextField("Platform", text: $platform, prompt: Text("Daemon default"))
-                } else {
-                    TextField("Image", text: $reference, prompt: Text("alpine:3.24"))
-                    Picker("Platform", selection: $platform) {
-                        Text("Daemon Default").tag("")
-                        Text("linux/arm64").tag("linux/arm64")
-                        Text("linux/amd64").tag("linux/amd64")
-                        Text("Custom…").tag("custom")
+                    AppDialogSection {
+                        AppDialogField(title: "Archive", detail: "For an exported image, use Load Image Archive.") {
+                            Text(verbatim: archive.lastPathComponent)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(archive.lastPathComponent)
+                        }
                     }
-                    if platform == "custom" {
-                        TextField("Custom Platform", text: $customPlatform, prompt: Text("linux/arm/v7"))
+                    AppDialogSection {
+                        AppDialogField(title: "Repository") {
+                            TextField("Repository", text: $reference, prompt: Text("my-image"))
+                                .focused($focusedReference)
+                        }
+                        AppDialogField(title: "Tag") {
+                            TextField("Tag", text: $tag, prompt: Text("latest"))
+                        }
+                        AppDialogField(title: "Platform") {
+                            TextField("Platform", text: $platform, prompt: Text("Daemon default"))
+                        }
+                    }
+                } else {
+                    AppDialogSection {
+                        AppDialogField(title: "Image", detail: "Defaults to latest if no tag is specified.") {
+                            TextField("Image Reference", text: $reference, prompt: Text("alpine:3.24"))
+                                .focused($focusedReference)
+                        }
+                        AppDialogField(title: "Platform", detail: "Running linux/amd64 requires Linux Rosetta.") {
+                            AppDialogPicker(title: "Platform", selectedTitle: platformTitle, selection: $platform) {
+                                Text("Auto").tag("")
+                                Text("linux/arm64").tag("linux/arm64")
+                                Text("linux/amd64").tag("linux/amd64")
+                                Text("Custom…").tag("custom")
+                            }
+                        }
+                        if platform == "custom" {
+                            AppDialogField(title: "Custom Platform") {
+                                TextField("Custom Platform", text: $customPlatform, prompt: Text("linux/amd64"))
+                            }
+                        }
                     }
                 }
             }
-            Text(archive == nil
-                ? "A reference without a tag pulls latest. Pulling a platform does not guarantee it can run locally."
-                : "Imports a filesystem tar as a new image. For an exported image, use Load Image Archive instead.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(archive == nil ? "Pull" : "Import") { confirm() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(name.isEmpty || (platform == "custom" && selectedPlatform == nil))
-            }
         }
-        .padding(20)
-        .frame(width: 410)
+        .defaultFocus($focusedReference, true)
     }
 
     private func confirm() {
@@ -457,6 +405,5 @@ private struct ImageSourceSheet: View {
         } else {
             submit(.pull(reference: name, platform: selectedPlatform))
         }
-        dismiss()
     }
 }

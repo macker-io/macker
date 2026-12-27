@@ -136,11 +136,12 @@ extension EngineManager {
 
     private func withImageDisk<T>(_ container: EngineContainer, _ body: (URL) throws -> T) async throws -> T {
         let image = try await resolveContainerImage(container)
-        let cached = unpackedCacheDirectory(digest: image.digest).appendingPathComponent("rootfs.ext4")
+        let platform = try Self.containerPlatform(container.imagePlatform)
+        let cached = unpackedCacheDirectory(digest: image.digest, platform: platform).appendingPathComponent("rootfs.ext4")
         if FileManager.default.fileExists(atPath: cached.path) { return try body(cached) }
         return try await withScratch("macker-image-baseline") { work in
             let dest = work.appendingPathComponent("rootfs.ext4")
-            _ = try await EXT4Unpacker(capacityInBytes: Self.defaultRootfsBytes).unpack(image, for: .current, at: dest)
+            _ = try await EXT4Unpacker(capacityInBytes: Self.defaultRootfsBytes).unpack(image, for: platform, at: dest)
             return try body(dest)
         }
     }

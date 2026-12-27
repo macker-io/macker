@@ -1,4 +1,5 @@
 import ContainerizationExtras
+import ContainerizationOCI
 import Foundation
 import Testing
 @testable import ContainerEngine
@@ -39,15 +40,86 @@ struct RouterCompatBreadthTests {
         #expect(EngineManager.repoDigests([digest], digest: digest).isEmpty)
     }
 
-    @Test func pullForAnotherArchitectureIsRejected() async throws {
-        try await withEngine { engine in
-            var failure: Error?
-            do {
-                for try await _ in await engine.pullImage(name: "alpine", tag: "3.20", platform: "linux/amd64") {}
-            } catch {
-                failure = error
+    @Test func imageInventoryShowsOnlyDownloadedVariantsAndSelectsInspectConfig() async throws {
+        try await withRouter { router, engine in
+            try await RouterTestSupport.importTagged(engine, repo: "variants", tag: "arm", platform: "linux/arm64")
+            try await RouterTestSupport.importTagged(engine, repo: "variants", tag: "x86", platform: "linux/amd64")
+            let arm = try await engine.resolveImage("variants:arm").index()
+            let x86 = try await engine.resolveImage("variants:x86").index()
+            let missing = Descriptor(
+                mediaType: MediaTypes.imageManifest, digest: "sha256:" + String(repeating: "f", count: 64), size: 42,
+                platform: try Platform(from: "linux/arm/v7")
+            )
+            let attestation = Descriptor(
+                mediaType: MediaTypes.imageManifest, digest: "sha256:" + String(repeating: "e", count: 64), size: 42,
+                annotations: ["vnd.docker.reference.type": "attestation-manifest"],
+                platform: .init(arch: "unknown", os: "unknown")
+            )
+            let store = await engine.imageContentStore
+            let (session, directory) = try await store.newIngestSession()
+            let blob = try ContentWriter(for: directory).create(from: Index(manifests: arm.manifests + x86.manifests + [missing, attestation]))
+            _ = try await store.completeIngestSession(session)
+            let descriptor = Descriptor(mediaType: MediaTypes.index, digest: blob.digest.digestString, size: Int64(blob.size))
+            _ = try await engine.imageStore.create(description: .init(reference: "docker.io/library/variants:latest", descriptor: descriptor))
+
+            let listed = await router.handle(try RouterTestSupport.request("GET", "/images/json"))
+            let rows = try RouterTestSupport.jsonArray(listed)
+            let row = try #require(rows.first { $0["Id"] as? String == descriptor.digest })
+            #expect(row["Platform"] as? String == "linux/arm64")
+            #expect(row["Platforms"] as? [String] == ["linux/arm64", "linux/amd64"])
+            #expect(row["Manifests"] == nil)
+
+            let tree = await router.handle(try RouterTestSupport.request("GET", "/images/json", query: ["manifests": "1"]))
+            let treeRows = try RouterTestSupport.jsonArray(tree)
+            let treeRow = try #require(treeRows.first { $0["Id"] as? String == descriptor.digest })
+            let children = try #require(treeRow["Manifests"] as? [[String: Any]])
+            #expect(children.count == 3)
+            let available = children.filter { $0["Available"] as? Bool == true }
+            #expect(Set(available.compactMap { $0["ID"] as? String }) == Set((arm.manifests + x86.manifests).map(\.digest)))
+            #expect(available.allSatisfy { ($0["Size"] as? [String: Int64])?["Content"] ?? 0 > 0 })
+            let unavailable = try #require(children.first { $0["ID"] as? String == missing.digest })
+            #expect(unavailable["Available"] as? Bool == false)
+            #expect((unavailable["Size"] as? [String: Int64])?["Content"] == 0)
+            #expect((unavailable["ImageData"] as? [String: [String: String]])?["Platform"]?["variant"] == "v7")
+            #expect(treeRow["Platforms"] as? [String] == ["linux/arm64", "linux/amd64"])
+
+            func inspect(platform: String) async throws -> HTTPResponse {
+                await router.handle(try RouterTestSupport.request("GET", "/images/variants:latest/json", query: ["platform": platform]))
             }
-            #expect(failure?.localizedDescription.contains("platform linux/amd64 is not supported") == true)
+            let amd = try await inspect(platform: "linux/amd64")
+            #expect(amd.status == 200)
+            #expect(try RouterTestSupport.jsonObject(amd)["Architecture"] as? String == "amd64")
+            let absent = try await inspect(platform: "linux/arm/v7")
+            #expect(absent.status == 404)
+        }
+    }
+
+    @Test func amd64ContainerKeepsItsSelectedImagePlatform() async throws {
+        try await withRouter { router, engine in
+            try await RouterTestSupport.importTagged(engine, repo: "foreign", platform: "linux/amd64")
+            for query in [["platform": "linux/amd64"], [:]] as [[String: String]] {
+                let response = await router.handle(try RouterTestSupport.request(
+                    "POST", "/containers/create", query: query, body: ["Image": "foreign:latest"]
+                ))
+                try #require(response.status == 201)
+                let id = try #require(try RouterTestSupport.jsonObject(response)["Id"] as? String)
+                let container = try await engine.inspectContainer(id).container
+                #expect(container.imagePlatform == "linux/amd64")
+                let decoded = try JSONDecoder().decode(EngineContainer.self, from: JSONEncoder().encode(container))
+                #expect(decoded.imagePlatform == "linux/amd64")
+            }
+        }
+    }
+
+    @Test func requestedVariantMustBeAvailableLocally() async throws {
+        try await withRouter { router, engine in
+            try await RouterTestSupport.importTagged(engine, repo: "native")
+            let response = await router.handle(try RouterTestSupport.request(
+                "POST", "/containers/create", query: ["platform": "linux/amd64"],
+                body: ["Image": "native:latest"]
+            ))
+            #expect(response.status == 404)
+            #expect(try RouterTestSupport.message(response)?.contains("linux/amd64") == true)
         }
     }
 
@@ -60,7 +132,7 @@ struct RouterCompatBreadthTests {
                 try RouterTestSupport.request(
                     "POST",
                     "/containers/create",
-                    query: ["platform": "linux/amd64"],
+                    query: ["platform": "linux/386"],
                     body: ["Image": "alpine:latest"]
                 )
             )

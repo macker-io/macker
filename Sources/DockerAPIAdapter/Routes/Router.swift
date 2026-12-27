@@ -63,6 +63,14 @@ public struct Router: Sendable {
             do { return Self.jsonOK(try await engine.readK3sKubeconfig()) } catch { return Self.engineError(error) }
         case ("GET", "/macker/status"):
             return await mackerStatus()
+        case ("GET", "/macker/storage"):
+            return await mackerStorage(includeUsage: Self.queryFlag(request.query["usage"]))
+        case ("GET", "/macker/network/default-bridge"):
+            do { return Self.jsonOK(try await engine.defaultBridgeSettings()) } catch { return Self.engineError(error) }
+        case ("PUT", "/macker/network/default-bridge"):
+            return await saveDefaultBridgeSubnet(request)
+        case ("DELETE", "/macker/network/default-bridge/pending"):
+            do { return Self.jsonOK(try await engine.saveDefaultBridgeSubnet(nil)) } catch { return Self.engineError(error) }
         case ("GET", "/events"):
             return await events(request)
         case ("GET", "/system/df"):

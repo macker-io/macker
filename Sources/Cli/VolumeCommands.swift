@@ -97,7 +97,11 @@ struct VolumeCreate: ParsableCommand {
             Labels: Self.keyValues(label),
             DriverOpts: Self.keyValues(opt)
         )
-        try DaemonAPI.printJSON(try DaemonAPI.requireOK(DaemonAPI.post("/volumes/create", body: JSONEncoder().encode(body))).body)
+        let created = try DaemonAPI.decode(
+            VolumeCreateResponse.self,
+            from: DaemonAPI.post("/volumes/create", body: JSONEncoder().encode(body))
+        )
+        print(created.Name)
     }
 
     private static func keyValues(_ items: [String]) -> [String: String]? {
@@ -192,6 +196,10 @@ private struct VolumeItem: Decodable {
         var Size: Int64
         var RefCount: Int64
     }
+}
+
+private struct VolumeCreateResponse: Decodable {
+    let Name: String
 }
 
 private struct VolumeCreateBody: Encodable {

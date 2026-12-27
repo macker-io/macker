@@ -20,6 +20,8 @@ public struct EngineNetwork: Sendable, Codable, Equatable {
     public var ipamOptions: [String: String]
     public var enableIPv4: Bool
     public var enableIPv6: Bool
+    /// IPv4 CIDR to promote before the next daemon initializes its gateway.
+    var pendingIPv4Subnet: String? = nil
 
     public init(
         id: String,
@@ -84,7 +86,18 @@ public struct EngineNetwork: Sendable, Codable, Equatable {
         ipamOptions = try container.decodeIfPresent([String: String].self, forKey: .ipamOptions) ?? [:]
         enableIPv4 = try container.decodeIfPresent(Bool.self, forKey: .enableIPv4) ?? true
         enableIPv6 = try container.decodeIfPresent(Bool.self, forKey: .enableIPv6) ?? false
+        pendingIPv4Subnet = try container.decodeIfPresent(String.self, forKey: .pendingIPv4Subnet)
     }
+}
+
+public struct DefaultBridgeSettings: Encodable, Sendable {
+    public let subnet: String
+    public let gateway: String
+    public let ipv6Enabled: Bool
+    public let subnet6: String
+    public let gateway6: String
+    public let pendingSubnet: String?
+    public let pendingError: String?
 }
 
 public struct EngineEndpoint: Sendable, Codable, Equatable {

@@ -52,9 +52,11 @@ public enum DockerGlobalFlags {
                 configDirectory = URL(fileURLWithPath: value, isDirectory: true)
                 continue
             }
-            if consume("--log-level", "-l", arg, arguments, &index) != nil
-                || arg == "--debug" || arg == "-D" || arg == "--tls" || arg == "--tlsverify"
-            {
+            if consume("--log-level", "-l", arg, arguments, &index) != nil {
+                continue
+            }
+            if arg == "--debug" || arg == "-D" || arg == "--tls" || arg == "--tlsverify" {
+                index += 1
                 continue
             }
             if consume("--tlscacert", nil, arg, arguments, &index) != nil
@@ -70,7 +72,9 @@ public enum DockerGlobalFlags {
     }
 
     /// Maps `-h` to `--help` for every subcommand except `run` and `create`,
-    /// where `-h` is Docker's short option for `--hostname`.
+    /// where `-h` is Docker's short option for `--hostname`, and stops rewriting
+    /// once `exec` reaches the container positional argument so inner command flags
+    /// like `macker exec c df -h` pass through untouched.
     private static func rewriteHelpShortFlag(_ rest: [String]) -> [String] {
         let nonFlags = rest.prefix(while: { $0 != "--" }).filter { !$0.hasPrefix("-") }
         let isCreateOrRun: Bool = {
@@ -82,19 +86,56 @@ public enum DockerGlobalFlags {
             return false
         }()
         if isCreateOrRun { return rest }
+
+        let execSubcommandCount: Int = {
+            if rest.first == "exec" { return 1 }
+            if rest.count >= 2, rest[0] == "container", rest[1] == "exec" { return 2 }
+            return 0
+        }()
+        let execValueFlags: Set<String> = ["-u", "--user", "-w", "--workdir", "-e", "--env", "--env-file", "--detach-keys"]
+
         var out: [String] = []
         var stop = false
-        for arg in rest {
+        var index = 0
+        while index < rest.count {
+            let arg = rest[index]
             if stop {
                 out.append(arg)
+                index += 1
                 continue
             }
             if arg == "--" {
                 stop = true
                 out.append(arg)
+                index += 1
                 continue
             }
+            if execSubcommandCount > 0 {
+                if index < execSubcommandCount {
+                    out.append(arg)
+                    index += 1
+                    continue
+                }
+                if execValueFlags.contains(arg) {
+                    out.append(arg)
+                    if index + 1 < rest.count {
+                        out.append(rest[index + 1])
+                        index += 2
+                    } else {
+                        index += 1
+                    }
+                    continue
+                }
+                if !arg.hasPrefix("-") {
+                    // First positional argument (<container>) starts the container command tail.
+                    stop = true
+                    out.append(arg)
+                    index += 1
+                    continue
+                }
+            }
             out.append(arg == "-h" ? "--help" : arg)
+            index += 1
         }
         return out
     }

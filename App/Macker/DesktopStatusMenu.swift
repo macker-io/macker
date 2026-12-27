@@ -6,16 +6,19 @@ final class DesktopStatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: 24)
     private let menu = NSMenu()
     var openManager: () -> Void
+    var openSettings: () -> Void
 
-    init(model: DesktopModel, openManager: @escaping () -> Void) {
+    init(model: DesktopModel, openManager: @escaping () -> Void, openSettings: @escaping () -> Void) {
         self.model = model
         self.openManager = openManager
+        self.openSettings = openSettings
         super.init()
 
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
         item.button?.imagePosition = .imageOnly
+        model.attachStatusItem(item)
         updateIcon()
         menuNeedsUpdate(menu)
     }
@@ -28,12 +31,16 @@ final class DesktopStatusMenu: NSObject, NSMenuDelegate {
         if model.isBuilding { add("Building…") }
         if model.connection.isConnected || model.activity != nil {
             add("Running Containers: \(model.menuRunningCount)")
-            for container in model.runningContainers.prefix(6) {
-                let entry = add(container.name, action: #selector(showManager(_:)))
-                entry.representedObject = container.id
+            if DesktopPreferences.showContainerNames {
+                for container in model.runningContainers.prefix(6) {
+                    let entry = add(container.name, action: #selector(showManager(_:)))
+                    entry.representedObject = container.id
+                }
             }
         }
         add("Refresh Resources", action: #selector(refresh), enabled: !model.isRefreshing)
+        menu.addItem(.separator())
+        add("Settings…", action: #selector(showSettings(_:)))
         menu.addItem(.separator())
         add("Quit Macker", action: #selector(quit), keyEquivalent: "q")
     }
@@ -69,5 +76,11 @@ final class DesktopStatusMenu: NSObject, NSMenuDelegate {
     }
 
     @objc private func refresh() { model.refresh() }
+
+    @objc private func showSettings(_ sender: Any?) {
+        openSettings()
+        NSApp.activate()
+    }
+
     @objc private func quit() { NSApp.terminate(nil) }
 }

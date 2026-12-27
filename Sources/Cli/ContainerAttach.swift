@@ -323,7 +323,7 @@ struct Stats: ParsableCommand {
     }
 
     private static let headers = [
-        "CONTAINER ID", "NAME", "CPU %", "MEM USAGE / LIMIT", "MEM %", "NET I/O", "PIDS",
+        "CONTAINER ID", "NAME", "CPU %", "MEM USAGE / LIMIT", "MEM %", "NET I/O", "BLOCK I/O", "PIDS",
     ]
 
     private static func resolve(_ names: [String], all: Bool) throws -> [String] {
@@ -343,15 +343,11 @@ struct Stats: ParsableCommand {
     }
 
     private static func fields(for id: String, noTrunc: Bool) throws -> [(String, String)] {
-        let stats: StatsResponse
-        do {
-            stats = try DaemonAPI.decode(
-                StatsResponse.self,
-                from: DaemonAPI.get("/containers/\(DaemonAPI.path(id))/stats?stream=0", timeoutSeconds: 15)
-            )
-        } catch {
+        let response = try DaemonAPI.get("/containers/\(DaemonAPI.path(id))/stats?stream=0", timeoutSeconds: 15)
+        if response.statusCode == 409 {
             return zeroFields(id: id, noTrunc: noTrunc)
         }
+        let stats = try DaemonAPI.decode(StatsResponse.self, from: response)
         return stats.fields(noTrunc: noTrunc)
     }
 
@@ -369,7 +365,7 @@ struct Stats: ParsableCommand {
     }
 
     private static func cells(_ row: [(String, String)]) -> [String] {
-        ["ID", "Name", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "PIDs"].map { key in
+        ["ID", "Name", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs"].map { key in
             row.first { $0.0 == key }?.1 ?? ""
         }
     }
@@ -422,6 +418,7 @@ private struct StatsResponse: Decodable {
     var precpu_stats: CPU
     var memory_stats: Memory
     var networks: [String: Net]?
+    var blkio_stats: Blkio?
     var pids_stats: Pids?
 
     struct CPU: Decodable {
@@ -441,6 +438,14 @@ private struct StatsResponse: Decodable {
         var tx_bytes: UInt64
     }
 
+    struct Blkio: Decodable {
+        var io_service_bytes_recursive: [Entry]?
+        struct Entry: Decodable {
+            var op: String
+            var value: UInt64
+        }
+    }
+
     struct Pids: Decodable {
         var current: Int
     }
@@ -454,6 +459,13 @@ private struct StatsResponse: Decodable {
         let memPercent = Double(memory_stats.usage) / Double(limit) * 100
         let rx = networks?.values.reduce(UInt64(0)) { $0 + $1.rx_bytes } ?? 0
         let tx = networks?.values.reduce(UInt64(0)) { $0 + $1.tx_bytes } ?? 0
+        let block = (blkio_stats?.io_service_bytes_recursive ?? []).reduce(into: (read: UInt64(0), write: UInt64(0))) { sum, entry in
+            switch entry.op.lowercased() {
+            case "read": sum.read &+= entry.value
+            case "write": sum.write &+= entry.value
+            default: break
+            }
+        }
         let name = self.name.hasPrefix("/") ? String(self.name.dropFirst()) : self.name
         let short = noTrunc ? id : Format.shortID(id)
         return [
@@ -463,7 +475,7 @@ private struct StatsResponse: Decodable {
             ("MemUsage", "\(Format.size(Int64(clamping: memory_stats.usage))) / \(Format.size(Int64(clamping: limit)))"),
             ("MemPerc", String(format: "%.2f%%", memPercent)),
             ("NetIO", "\(Format.size(Int64(clamping: rx))) / \(Format.size(Int64(clamping: tx)))"),
-            ("BlockIO", "0B / 0B"),
+            ("BlockIO", "\(Format.size(Int64(clamping: block.read))) / \(Format.size(Int64(clamping: block.write)))"),
             ("PIDs", "\(pids_stats?.current ?? 0)"),
             ("Container", short),
         ]

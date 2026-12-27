@@ -13,14 +13,11 @@ struct Export: ParsableCommand {
     func run() throws { try Self.export(container, output: output) }
 
     static func export(_ container: String, output: String?) throws {
-        let response = try DaemonAPI.requireOK(
-            DaemonAPI.get("/containers/\(DaemonAPI.path(container))/export", timeoutSeconds: 300)
+        try DaemonAPI.streamToOutput(
+            "/containers/\(DaemonAPI.path(container))/export",
+            output: output,
+            timeoutSeconds: 300
         )
-        if let output {
-            try response.body.write(to: URL(fileURLWithPath: output))
-        } else {
-            try FileHandle.standardOutput.write(contentsOf: response.body)
-        }
     }
 }
 

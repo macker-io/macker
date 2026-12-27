@@ -33,6 +33,9 @@ struct GuestProcTests {
             1
             2
             self
+            __IO__
+            254:0 rbytes=991232 wbytes=0 rios=10 wios=0 dbytes=0 dios=0
+            254:16 rbytes=15450112 wbytes=12288 rios=423 wios=3 dbytes=0 dios=0
             """
         let snap = GuestProc.parseDump(dump)
         #expect(snap != nil)
@@ -45,6 +48,26 @@ struct GuestProcTests {
         #expect(snap?.networks["eth0"]?.txBytes == 50)
         #expect(snap?.networks["lo"] == nil)
         #expect(snap?.pids == 2)
+        #expect(snap?.diskReadBytes == 991232 + 15450112)
+        #expect(snap?.diskWriteBytes == 12288)
+    }
+
+    @Test func parseDumpFallsBackToDiskstats() {
+        let dump = """
+            __STAT__
+            cpu  10 0 5 80 5 0 0 0
+            cpu0 10 0 5 80 5 0 0 0
+            __MEM__
+            MemTotal:        1000 kB
+            MemAvailable:     400 kB
+            __IO__
+               1       0 ram0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+             254       0 vda 533 31 100106 31 0 0 0 0 0 28 31 0 0 0 0 0 0
+             254      16 vdb 4720 213 385458 258 102 260 2872 57 0 172 317 0 0 0 0 4 1
+            """
+        let snap = GuestProc.parseDump(dump)
+        #expect(snap?.diskReadBytes == (100106 + 385458) * 512)
+        #expect(snap?.diskWriteBytes == (0 + 2872) * 512)
     }
 
     @Test func cpuNanosecondsUsesUserHz() {

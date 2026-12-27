@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Stylized M: left stem, valley, right peak that forks as a mackerel tail. -->
+  <path d="M4.1 18 V6.1 L12 15.35 L19.15 6.1"/>
+  <path d="M19.15 6.1 L22.35 3.35"/>
+  <path d="M19.15 6.1 L22.35 9.55"/>
+</svg>

@@ -1,6 +1,8 @@
 import Containerization
+import struct ContainerizationOCI.Platform
 import ContainerizationOS
 import Foundation
+import Virtualization
 
 extension EngineManager {
     static let defaultMemoryBytes: UInt64 = 1_073_741_824
@@ -16,7 +18,7 @@ extension EngineManager {
     /// Downloads the Kata kernel and pulls `vminit` if they are not already local.
     public func prepareRuntime() async throws -> RuntimeStatus {
         let status = try await RuntimeAssets.prepare(store: imageStore)
-        containerManager = nil
+        virtualMachineManagers.removeAll()
         return status
     }
 
@@ -30,8 +32,9 @@ extension EngineManager {
     func bootContainer(_ record: EngineContainer) async throws {
         let image = try await resolveContainerImage(record)
         try await retainImage(image)
-        let isK3s = Self.isK3sContainer(record)
-        var manager = try await ensureManager(isK3s: isK3s)
+        let platform = try Self.containerPlatform(record.imagePlatform)
+        let imageConfig = try await image.config(for: platform).config
+        let vmm = try await ensureVirtualMachineManager(isK3s: Self.isK3sContainer(record), platform: platform)
         await reclaimContainerRuntime(record.id)
         // tmpfs mounts live in the runtime directory just reset: recreate them empty.
         for mount in record.mounts where mount.type == "tmpfs" && !mount.source.isEmpty {
@@ -64,18 +67,14 @@ extension EngineManager {
 
         var linux: LinuxContainer?
         do {
-            // Attach virtio-net ourselves. ContainerManager's single `network:` cannot
-            // express none / host / multiple networks.
-            var rootfs = try await prepareRootfs(id: record.id, image: image)
+            var rootfs = try await prepareRootfs(id: record.id, image: image, platform: platform)
             if prepared.run.readonlyRootfs {
                 rootfs.options.append("ro")
             }
-            let created = try await manager.create(
-                record.id,
-                image: image,
-                rootfs: rootfs,
-                networking: false
-            ) { config in
+            let created = try LinuxContainer(record.id, rootfs: rootfs, vmm: vmm) { config in
+                if let imageConfig { config.process = .init(from: imageConfig) }
+                config.bootLog = BootLog.file(path: Self.runtimeURL(id: record.id, root: containerRoot)
+                    .appendingPathComponent("bootlog.log"))
                 if !prepared.command.isEmpty {
                     config.process.arguments = prepared.command
                 }
@@ -138,7 +137,6 @@ extension EngineManager {
                 }
             }
             linux = created
-            if !isK3s { containerManager = manager }
             snapshotBaseline(record.id)
             try await created.create()
             try await applyPendingArchives(record.id, to: created)
@@ -255,6 +253,8 @@ extension EngineManager {
     }
 
     func handleVMExit(id: String, code: Int, action: String) async {
+        containerNetworkTransitions += 1
+        defer { containerNetworkTransitions -= 1 }
         await teardownVM(id)
         guard var record = containers[id], record.isActive else { return }
         await finish(container: &record, exitCode: code, action: action)
@@ -356,23 +356,31 @@ extension EngineManager {
         }
     }
 
-    private func ensureManager(isK3s: Bool) async throws -> ContainerManager {
-        if !isK3s, let containerManager {
-            return containerManager
+    private func ensureVirtualMachineManager(isK3s: Bool, platform: Platform) async throws -> VZVirtualMachineManager {
+        let useRosetta = platform.architecture == "amd64" && Platform.current.architecture == "arm64"
+        if useRosetta {
+            #if arch(arm64)
+            switch VZLinuxRosettaDirectoryShare.availability {
+            case .installed: break
+            case .notInstalled:
+                throw EngineError.runtimeUnavailable("Linux Rosetta is not installed on this Mac; it is required to run linux/amd64 containers")
+            case .notSupported:
+                throw EngineError.runtimeUnavailable("Linux Rosetta is not supported on this Mac")
+            @unknown default:
+                throw EngineError.runtimeUnavailable("Linux Rosetta availability is unknown")
+            }
+            #else
+            throw EngineError.runtimeUnavailable("Linux Rosetta requires Apple Silicon")
+            #endif
         }
+        if !isK3s, let cached = virtualMachineManagers[useRosetta] { return cached }
         // The K3s manager is local to this boot and must not replace the default one.
         let k3sKernel = try isK3s ? RuntimeAssets.k3sKernel() : nil
         _ = try await RuntimeAssets.prepare(store: imageStore)
         let kernel = try k3sKernel ?? RuntimeAssets.kernel(storePath: imageStore.path)
         let initfs = try RuntimeAssets.initfsMount(storePath: imageStore.path)
-        // NICs are attached per container in `bootContainer` (`networking: false`).
-        let manager = try ContainerManager(
-            kernel: kernel,
-            initfs: initfs,
-            imageStore: imageStore,
-            network: nil
-        )
-        if !isK3s { containerManager = manager }
+        let manager = VZVirtualMachineManager(kernel: kernel, initialFilesystem: initfs, rosetta: useRosetta)
+        if !isK3s { virtualMachineManagers[useRosetta] = manager }
         return manager
     }
 

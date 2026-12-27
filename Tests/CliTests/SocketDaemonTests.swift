@@ -1,11 +1,44 @@
 import Foundation
 import Logging
+import MackerTransport
 import Testing
 @testable import CliCore
 @testable import ContainerEngine
 @testable import DockerAPIAdapter
 
 struct SocketDaemonTests {
+    @Test func settingsUseNewDaemonRoutesOverUnixSocket() async throws {
+        try await withSocketServer { socket, _ in
+            let info = try daemonRequest("GET", "/info", socket: socket)
+            let storage = try daemonRequest("GET", "/macker/storage", socket: socket)
+            #expect(storage.statusCode == 200)
+            let disk = try jsonObject(storage.body)
+            #expect(disk["storePath"] as? String == (try jsonObject(info.body)["DockerRootDir"] as? String))
+            #expect((disk["totalCapacity"] as? Int64 ?? 0) > 0)
+            #expect((disk["availableCapacity"] as? Int64 ?? -1) >= 0)
+
+            let path = "/macker/network/default-bridge"
+            let fetch = try daemonRequest("GET", path, socket: socket)
+            #expect(fetch.statusCode == 200)
+            #expect(try jsonObject(fetch.body)["subnet"] as? String == "172.17.0.0/16")
+            // Verify /version and write on one connection, as the desktop client does.
+            var reader = try HTTPReader(socketPath: socket, timeoutSeconds: 3)
+            defer { reader.close() }
+            try reader.send(method: "GET", path: "/version", body: nil, closeConnection: false)
+            let versionHead = try reader.readHead()
+            let version = try jsonObject(reader.readBody(status: versionHead.statusCode, headers: versionHead.headers))
+            #expect((version["Platform"] as? [String: String])?["Name"] == "macker")
+            try reader.send(method: "PUT", path: path, body: JSONEncoder().encode(["subnet": "172.28.141.0/30"]))
+            let save = try reader.readHead()
+            #expect(save.statusCode == 200)
+            let saved = try jsonObject(reader.readBody(status: save.statusCode, headers: save.headers))
+            #expect(saved["pendingSubnet"] as? String == "172.28.141.0/30")
+            let cancel = try daemonRequest("DELETE", path + "/pending", socket: socket)
+            #expect(cancel.statusCode == 200)
+            #expect(try jsonObject(cancel.body)["pendingSubnet"] == nil)
+        }
+    }
+
     @Test func unixSocketServesPingCreateAndQuery() async throws {
         try await withSocketServer { socket, engine in
             try await importAlpine(engine)
@@ -40,6 +73,27 @@ struct SocketDaemonTests {
             )
             #expect(volume.statusCode == 201)
             #expect(try jsonObject(volume.body)["Name"] as? String == "data")
+        }
+    }
+
+    @Test func resourceNamesMatchDockerCreateConventions() async throws {
+        #expect(throws: (any Error).self) { _ = try NetworkCreate.parse([]) }
+        try await withSocketServer { socket, engine in
+            try await importAlpine(engine)
+            for _ in 0..<2 {
+                let created = try daemonRequest("POST", "/v1.41/containers/create", socket: socket, json: ["Image": "alpine:latest"])
+                #expect(created.statusCode == 201)
+            }
+            let listed = try daemonRequest("GET", "/v1.41/containers/json?all=1", socket: socket)
+            let names = try jsonArray(listed.body).compactMap { ($0["Names"] as? [String])?.first }
+            #expect(Set(names).count == 2)
+            #expect(names.allSatisfy { $0.range(of: #"^/[a-z]+_[a-z]+[0-9]?$"#, options: .regularExpression) != nil })
+
+            for body in [[:], ["Name": " "]] {
+                let rejected = try daemonRequest("POST", "/v1.41/networks/create", socket: socket, json: body)
+                #expect(rejected.statusCode == 400)
+                #expect(try jsonObject(rejected.body)["message"] as? String == "invalid name: name is empty")
+            }
         }
     }
 
@@ -137,6 +191,82 @@ struct SocketDaemonTests {
             #expect(String(decoding: rest, as: UTF8.self).contains(#"{"StatusCode":0}"#))
         }
     }
+
+    @Test func eventsStreamDeliversChangesAndUnsubscribesOnDisconnect() async throws {
+        struct ReceivedEvent: Error {}
+
+        try await withSocketServer { socket, _ in
+            func listenerCount() throws -> Int? {
+                try jsonObject(daemonRequest("GET", "/info", socket: socket).body)["NEventsListener"] as? Int
+            }
+
+            do {
+                var reader = try HTTPReader(socketPath: socket, timeoutSeconds: 3)
+                defer { reader.close() }
+                try reader.send(method: "GET", path: "/version", body: nil, closeConnection: false)
+                let version = try reader.readHead()
+                _ = try reader.readBody(status: version.statusCode, headers: version.headers)
+                try reader.send(method: "GET", path: "/v1.41/events", body: nil)
+                let head = try reader.readHead()
+                try #require(head.statusCode == 200)
+                #expect(try listenerCount() == 1)
+
+                let created = try daemonRequest("POST", "/volumes/create", socket: socket, json: ["Name": "events-data"])
+                try #require(created.statusCode == 201)
+                var data = Data()
+                do {
+                    try reader.readBodyStreaming(status: head.statusCode, headers: head.headers) { chunk in
+                        data.append(chunk)
+                        if data.contains(0x0a) { throw ReceivedEvent() }
+                    }
+                    Issue.record("event stream ended before delivering a volume event")
+                } catch is ReceivedEvent {
+                    let event = try jsonObject(data)
+                    #expect(event["Type"] as? String == "volume")
+                    #expect(event["Action"] as? String == "create")
+                }
+            }
+
+            // Closing an idle connection must remove the listener without another event.
+            let deadline = ContinuousClock.now + .seconds(3)
+            while try listenerCount() != 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(try listenerCount() == 0)
+        }
+    }
+
+    @Test func repeatedRequestsDoNotLeakFileDescriptors() async throws {
+        try await withSocketServer { socket, _ in
+            // Warm up event loop threads and initial fds.
+            _ = try daemonRequest("GET", "/_ping", socket: socket)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            let baseline = openFDCount()
+
+            for _ in 0..<60 {
+                let response = try daemonRequest("GET", "/_ping", socket: socket)
+                #expect(response.statusCode == 200)
+            }
+
+            // Also verify keep-alive connections close when the peer drops under allowRemoteHalfClosure.
+            for _ in 0..<60 {
+                let fd = try connectUnix(socket)
+                let request = "GET /_ping HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                _ = request.withCString { write(fd, $0, strlen($0)) }
+                var buf = [UInt8](repeating: 0, count: 256)
+                _ = read(fd, &buf, buf.count)
+                close(fd)
+            }
+
+            try await Task.sleep(nanoseconds: 100_000_000)
+            let after = openFDCount()
+            #expect(after - baseline < 20)
+        }
+    }
+}
+
+private func openFDCount() -> Int {
+    (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
 }
 
 private func connectUnix(_ path: String) throws -> Int32 {

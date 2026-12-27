@@ -206,7 +206,7 @@ struct Build: ParsableCommand {
                 imageID = id
             }
             guard let text = payload.stream, !text.isEmpty else { return }
-            FileHandle.standardOutput.write(Data(text.utf8))
+            try? FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
         }
         if let failed {
             try DaemonAPI.exitWithDaemonError(CLIError.http(failed))
@@ -222,8 +222,10 @@ struct Build: ParsableCommand {
     static func contextRelativeDockerfile(_ file: String?, context: URL) throws -> String {
         guard let file, !file.isEmpty else { return BuildContext.defaultDockerfile }
         let url = URL(fileURLWithPath: file, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            .resolvingSymlinksInPath()
             .standardizedFileURL
-        let root = context.path.hasSuffix("/") ? context.path : context.path + "/"
+        let resolvedContext = context.resolvingSymlinksInPath().standardizedFileURL
+        let root = resolvedContext.path.hasSuffix("/") ? resolvedContext.path : resolvedContext.path + "/"
         guard url.path.hasPrefix(root) else {
             throw CLIError.io("Forbidden path outside the build context: \(file)")
         }

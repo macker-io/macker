@@ -15,7 +15,7 @@ test_timeout=$(command -v timeout)
 store=$(mktemp -d /tmp/macker-k3s.XXXXXX)
 export DOCKER_HOST="unix://$store/macker.sock"
 unset DOCKER_CONTEXT DOCKER_API_VERSION
-MACKER_EXPERIMENTAL_K3S=1 "$mackerd" --store "$store" >"$store/daemon.log" 2>&1 &
+"$mackerd" --store "$store" >"$store/daemon.log" 2>&1 &
 pid=$!
 cleanup() {
   local status=$?

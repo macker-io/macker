@@ -27,6 +27,17 @@ public struct EngineDiskUsage: Sendable {
     public let volumes: [EngineVolumeInfo]
 }
 
+/// `GET /macker/storage` — store path plus volume capacity for that filesystem.
+/// Capacity fields are nil when the volume cannot be confirmed (never guessed).
+public struct EngineStorageInfo: Sendable {
+    public let storePath: String
+    public let totalCapacity: Int64?
+    public let availableCapacity: Int64?
+    public let freeCapacity: Int64?
+    public let storeAllocatedBytes: Int64?
+    public let imageCacheAllocatedBytes: Int64?
+}
+
 /// One Docker-compatible daemon event (`GET /events`).
 public struct EngineEvent: Sendable {
     public let type: String

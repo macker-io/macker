@@ -128,4 +128,34 @@ struct ArchiveTests {
         #expect(Router.matchNamedContainer(method: "GET", path: "/containers/abc/changes") == .changes("abc"))
         #expect(Router.matchNamedContainer(method: "POST", path: "/containers/abc/archive") == nil)
     }
+
+    @Test func resolveConfinedPathRebasesAbsoluteSymlinkInsideRoot() throws {
+        try TemporaryDirectory.with("macker-confined") { work in
+            let fm = FileManager.default
+            let root = work.appendingPathComponent("rootfs", isDirectory: true)
+            let etc = root.appendingPathComponent("etc", isDirectory: true)
+            try fm.createDirectory(at: etc, withIntermediateDirectories: true)
+            try "container-hosts".write(to: etc.appendingPathComponent("hosts"), atomically: true, encoding: .utf8)
+            // Absolute symlink inside container pointing to /etc (must resolve under root, not host /etc)
+            try fm.createSymbolicLink(atPath: root.appendingPathComponent("escape").path, withDestinationPath: "/etc")
+            let resolved = try EngineManager.resolveConfinedPath(
+                "/escape/hosts",
+                under: root,
+                followFinalSymlink: false,
+                containerName: "demo"
+            )
+            #expect(try String(contentsOf: resolved, encoding: .utf8) == "container-hosts")
+
+            // Symlink pointing to a host-only path that does not exist inside root must fail with not found
+            try fm.createSymbolicLink(atPath: root.appendingPathComponent("host-only").path, withDestinationPath: "/System/Library")
+            #expect(throws: EngineError.self) {
+                _ = try EngineManager.resolveConfinedPath(
+                    "/host-only/CoreServices",
+                    under: root,
+                    followFinalSymlink: false,
+                    containerName: "demo"
+                )
+            }
+        }
+    }
 }

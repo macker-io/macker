@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Torpedo mackerel + two chevron bars. Species mark and "run". -->
+  <path d="M5.55 12 L2.1 7.85"/>
+  <path d="M5.55 12 L2.1 16.15"/>
+  <path d="M5.55 12 C6.1 9.7 9.45 8.15 13.7 8.15 C17.3 8.15 19.75 9.55 21.1 12 C19.75 14.45 17.3 15.85 13.7 15.85 C9.45 15.85 6.1 14.3 5.55 12 Z"/>
+  <path d="M11.55 8.15 L12.55 5.5 L14.5 8.15"/>
+  <path d="M9.95 9.7 L11.5 12 L9.95 14.3"/>
+  <path d="M12.6 9.5 L14.25 12 L12.6 14.5"/>
+  <circle cx="17.7" cy="11.2" r="0.7" fill="#111111" stroke="none"/>
+</svg>

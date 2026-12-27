@@ -129,4 +129,19 @@ struct RuntimeMaintenanceTests {
             #expect(FileManager.default.fileExists(atPath: work.path, isDirectory: &isDir) && isDir.boolValue)
         }
     }
+
+    @Test func runtimePinHasKataSHA256AndVerifyRejectsMismatch() throws {
+        let pinned = RuntimePin.current.kataSHA256 ?? ""
+        #expect(pinned.count == 64)
+        try TemporaryDirectory.with("macker-runtime-sha256") { work in
+            let file = work.appendingPathComponent("payload.bin")
+            try Data("macker".utf8).write(to: file)
+            // SHA-256("macker")
+            let expected = "dd80f78fbffecb8a8f6b95652bd91ec00d989b2cba9bb503e4e6533adadd328e"
+            try RuntimeAssets.verifySHA256(of: file, expected: expected.uppercased())
+            #expect(throws: EngineError.self) {
+                try RuntimeAssets.verifySHA256(of: file, expected: String(repeating: "0", count: 64))
+            }
+        }
+    }
 }

@@ -1,4 +1,5 @@
 {
   "containerization": "0.41.0",
-  "kata": "3.17.0"
+  "kata": "3.17.0",
+  "kataSHA256": "647c7612e6edf789d5e14698c48c99d8bac15ad139ffaa1c8bb7d229f748d181"
 }

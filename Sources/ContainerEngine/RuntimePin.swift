@@ -8,12 +8,14 @@ import Foundation
 public struct RuntimePin: Sendable, Codable, Equatable {
     public let containerization: String
     public let kata: String
+    public let kataSHA256: String?
     public let vminitReferenceOverride: String?
     public let kataArchiveURLOverride: String?
 
     enum CodingKeys: String, CodingKey {
         case containerization
         case kata
+        case kataSHA256
         case vminitReferenceOverride = "vminitReference"
         case kataArchiveURLOverride = "kataArchiveURL"
     }
