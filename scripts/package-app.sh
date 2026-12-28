@@ -134,6 +134,7 @@ build_app() {
     -configuration Release \
     -destination "platform=macOS,arch=arm64" \
     -derivedDataPath "$DERIVED_DATA" \
+    -skipPackagePluginValidation \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
     CODE_SIGNING_ALLOWED=NO \
