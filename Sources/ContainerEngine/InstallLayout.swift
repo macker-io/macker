@@ -21,7 +21,7 @@ enum InstallLayout: Sendable {
         dirs.append(contentsOf: shareRoots(executableDirectory: exeDir).map {
             $0.appendingPathComponent("runtime", isDirectory: true)
         })
-        if exeDir.lastPathComponent == "MacOS" {
+        if exeDir.lastPathComponent == "MacOS" || exeDir.lastPathComponent == "Helpers" {
             dirs.append(
                 exeDir.deletingLastPathComponent()
                     .appendingPathComponent("Resources", isDirectory: true)
@@ -35,9 +35,18 @@ enum InstallLayout: Sendable {
         executable: URL = URL(fileURLWithPath: CommandLine.arguments[0])
     ) -> [URL] {
         let exeDir = executable.resolvingSymlinksInPath().deletingLastPathComponent()
-        return shareRoots(executableDirectory: exeDir).map {
+        var candidates = shareRoots(executableDirectory: exeDir).map {
             $0.appendingPathComponent("VERSION")
         }
+        if exeDir.lastPathComponent == "MacOS" || exeDir.lastPathComponent == "Helpers" {
+            candidates.insert(
+                exeDir.deletingLastPathComponent()
+                    .appendingPathComponent("Resources", isDirectory: true)
+                    .appendingPathComponent("VERSION"),
+                at: 0
+            )
+        }
+        return candidates
     }
 
     /// `share/macker` for `prefix/bin/*` and `prefix/libexec/macker/*`.

@@ -1,5 +1,5 @@
-# Builds a signed, notarized macOS CLI tarball when a version tag is pushed
-# (e.g. v0.1.0-alpha.1), then creates a GitHub Release.
+# Builds signed, notarized macOS CLI tarball and Desktop App DMG when a version
+# tag is pushed (e.g. v0.1.0-alpha.1), then creates a GitHub Release.
 #
 # Required repository secrets (same names as mediaforge):
 #   APPLE_CERTIFICATE_BASE64      Developer ID Application .p12 (base64)
@@ -12,7 +12,7 @@
 # Optional:
 #   KEYCHAIN_PASSWORD             CI keychain password (random value is fine)
 
-name: Release macOS CLI
+name: Release macOS
 
 on:
   push:
@@ -24,7 +24,7 @@ permissions:
 
 concurrency:
   group: release-macos-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   k3s-kernel:
@@ -85,47 +85,48 @@ jobs:
       - name: Swift version
         run: swift --version
 
-      - name: Import code signing certificate
+      - name: Import Developer ID certificate
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          if [ -z "$APPLE_CERTIFICATE_BASE64" ]; then
-            echo "❌ Missing secret APPLE_CERTIFICATE_BASE64"
-            exit 1
-          fi
-          if [ -z "$APPLE_CERTIFICATE_PASSWORD" ]; then
-            echo "❌ Missing secret APPLE_CERTIFICATE_PASSWORD"
-            exit 1
-          fi
-          if [ -z "$CERT_NAME" ]; then
-            echo "❌ Missing secret APPLE_CERT_NAME"
-            exit 1
-          fi
+          set -euo pipefail
+          : "${APPLE_CERTIFICATE_BASE64:?Missing APPLE_CERTIFICATE_BASE64}"
+          : "${APPLE_CERTIFICATE_PASSWORD:?Missing APPLE_CERTIFICATE_PASSWORD}"
+          : "${CERT_NAME:?Missing APPLE_CERT_NAME}"
 
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
           CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
-          KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-$RUNNER_TEMP-keychain}"
+          KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-$(uuidgen)}"
+          trap 'rm -f "$CERTIFICATE_PATH"' EXIT
+          umask 077
 
-          echo -n "$APPLE_CERTIFICATE_BASE64" |
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" |
             base64 --decode -o "$CERTIFICATE_PATH"
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # Authorize codesign explicitly to avoid a key access prompt on the runner.
           security import "$CERTIFICATE_PATH" \
             -P "$APPLE_CERTIFICATE_PASSWORD" \
-            -A \
             -t cert \
             -f pkcs12 \
-            -k "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
+            -k "$KEYCHAIN_PATH" \
+            -T /usr/bin/codesign
           security set-key-partition-list \
             -S apple-tool:,apple:,codesign: \
             -s \
             -k "$KEYCHAIN_PASSWORD" \
             "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+          IDENTITIES="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
+          if ! grep -Fq "\"$CERT_NAME\"" <<< "$IDENTITIES"; then
+            echo "::error::The temporary keychain has no valid signing identity matching APPLE_CERT_NAME."
+            exit 1
+          fi
 
       - uses: actions/download-artifact@v4
         with:
@@ -137,6 +138,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NOTARIZE: "1"
+          SIGNING_KEYCHAIN_PATH: ${{ runner.temp }}/app-signing.keychain-db
         run: |
           export MACKER_K3S_KERNEL="$RUNNER_TEMP/k3s-kernel/vmlinux"
           test -s "$MACKER_K3S_KERNEL"
@@ -152,17 +154,39 @@ jobs:
           PATH=/usr/bin:/bin dist/cli/bin/macker --config "$RUNNER_TEMP/macker-client" compose version
           PATH=/usr/bin:/bin dist/cli/bin/macker kubectl version --client
 
+      - name: Build, sign, and notarize Desktop App
+        id: build-app
+        env:
+          NOTARIZE: "1"
+          SIGNING_KEYCHAIN_PATH: ${{ runner.temp }}/app-signing.keychain-db
+        run: |
+          export MACKER_K3S_KERNEL="$RUNNER_TEMP/k3s-kernel/vmlinux"
+          ./scripts/package-app.sh dist --version "$GITHUB_REF_NAME"
+          DMG="dist/Macker-${{ steps.version.outputs.version }}-darwin-arm64.dmg"
+          test -f "$DMG"
+          cmp "$MACKER_K3S_KERNEL" "dist/Macker.app/Contents/Resources/runtime/vmlinux-k3s"
+          codesign --verify --deep --strict --verbose=2 dist/Macker.app
+          spctl --assess --type execute --verbose dist/Macker.app
+          xcrun stapler validate dist/Macker.app
+          xcrun stapler validate "$DMG"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Macker ${{ steps.version.outputs.version }} (macOS CLI)
+          name: Macker ${{ steps.version.outputs.version }}
           generate_release_notes: true
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
           files: |
             ${{ steps.build.outputs.tarball }}
+            ${{ steps.build-app.outputs.dmg_path }}
             dist/SHA256SUMS
             dist/k3s-kernel-source.tar
             scripts/install.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true

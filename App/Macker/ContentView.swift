@@ -435,8 +435,14 @@ struct ContentView: View {
                     .textSelection(.enabled)
             }
         } actions: {
-            Button("Try Again") { model.refresh() }
-                .disabled(model.isRefreshing)
+            Button(model.canStartBundledDaemon ? "Start Macker" : "Try Again") {
+                if model.canStartBundledDaemon {
+                    model.startBundledDaemonAndRefresh()
+                } else {
+                    model.refresh()
+                }
+            }
+            .disabled(model.isRefreshing)
         }
     }
 }
@@ -511,8 +517,14 @@ private struct KubernetesMainPane: View {
             } description: {
                 Text("Connect to Macker to manage Kubernetes.")
             } actions: {
-                Button("Try Again") { model.refresh() }
-                    .disabled(model.isRefreshing)
+                Button(model.canStartBundledDaemon ? "Start Macker" : "Try Again") {
+                    if model.canStartBundledDaemon {
+                        model.startBundledDaemonAndRefresh()
+                    } else {
+                        model.refresh()
+                    }
+                }
+                .disabled(model.isRefreshing)
             }
         case .loading:
             ProgressView("Loading Kubernetes status…")

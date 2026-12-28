@@ -30,5 +30,15 @@ struct InstallLayoutTests {
         let dirs = InstallLayout.runtimeDirectories(executable: exe)
         #expect(dirs.map(\.path).contains("/Applications/Macker.app/Contents/Resources/runtime"))
         #expect(dirs.map(\.path).contains("/Applications/Macker.app/Contents/MacOS/runtime"))
+        #expect(InstallLayout.versionFileCandidates(executable: exe).map(\.path)
+            .contains("/Applications/Macker.app/Contents/Resources/VERSION"))
+    }
+
+    @Test func appHelpersLooksInResources() {
+        let exe = URL(fileURLWithPath: "/Applications/Macker.app/Contents/Helpers/mackerd")
+        let dirs = InstallLayout.runtimeDirectories(executable: exe)
+        #expect(dirs.map(\.path).contains("/Applications/Macker.app/Contents/Resources/runtime"))
+        #expect(InstallLayout.versionFileCandidates(executable: exe).map(\.path)
+            .first == "/Applications/Macker.app/Contents/Resources/VERSION")
     }
 }

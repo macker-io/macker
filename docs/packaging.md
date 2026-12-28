@@ -1,15 +1,13 @@
-# 后续：发布打包
+# 发布打包
 
-当前 `make bundle` / `pkg` 打的是无界面的 `dist/MackerDaemon.app`（`LSUIElement`），里面的可执行文件已经叫 `mackerd` + `macker`，为的是给 Virtualization 签名。SwiftUI 在 `App/Macker.xcodeproj`，还没进这条发布线。
-
-本文是 **以后正式分发时采用的方案**。本地 debug 仍用 `make run`。命令完成度见 [cli.md](cli.md)。
+本文描述 Macker 正式分发采用的双产物方案（CLI tarball 与自包含 `Macker.app` DMG）。本地 debug 仍用 `make run`。命令完成度见 [cli.md](cli.md)。
 
 ## 两套包
 
 | 包 | 用户怎么装 | 里面有什么 | 给谁 |
 | --- | --- | --- | --- |
-| CLI | `scripts/install.sh`（GitHub Release tarball） | `macker`、`mackerd`、guest kernel / initfs | CI、无桌面、只要命令行 |
-| App | 以后再做；不要挡 CLI 预览 | SwiftUI + 同一份 `macker` / `mackerd` / runtime | 桌面；菜单栏启停 daemon |
+| CLI | `scripts/install.sh`（GitHub Release tarball） | `macker`、`mackerd`、`macker-helper`、`compose-tools`、`k3s-tools`、guest kernel / initfs | CI、无桌面、只要命令行 |
+| App | `Macker-VERSION-darwin-arm64.dmg`（拖入 `/Applications`） | SwiftUI `Macker.app` + 同一份 `mackerd` / `macker` / `macker-helper` / `compose-tools` / `k3s-tools` / runtime | 桌面用户；内置自动拉起 `mackerd`，无需先装 CLI |
 
 不要做成「CLI 包只有客户端、daemon 必须装 App」。headless 必须能单独跑。也不要做成两套引擎：GUI 只当 `mackerd` 的客户端（或负责把它拉起来）。
 
@@ -53,10 +51,11 @@ Macker.app（菜单栏；可选：负责 spawn mackerd）
 
 | | CLI 包 | App 包 |
 | --- | --- | --- |
-| `mackerd` | `bin/mackerd` → `libexec/macker/mackerd` | `Macker.app/Contents/MacOS/mackerd` |
-| `macker` | `bin/macker` → `libexec/macker/macker` | App 内一份；安装时 symlink 到 prefix 或引导用户把 App 的 `bin` 加进 PATH |
+| `mackerd` | `bin/mackerd` → `libexec/macker/mackerd` | `Macker.app/Contents/Helpers/mackerd` |
+| `macker` | `bin/macker` → `libexec/macker/macker` | `Macker.app/Contents/Helpers/macker` |
 | runtime | `share/macker/runtime/` | `Contents/Resources/runtime/` |
-| 保活 | LaunchAgent `io.macker.daemon`（`install.sh`） | App 自己拉起；登录项可选 |
+| 版本号 | `share/macker/VERSION` | `Contents/Resources/VERSION` + `Info.plist` |
+| 保活 | LaunchAgent `io.macker.daemon`（`install.sh`） | `Macker.app` 自动拉起（已有外部 `mackerd` 时直接复用，退出时仅停止自身拉起的进程） |
 | UI | 无 | SwiftUI |
 
 ### CLI prefix（已落地）
@@ -85,25 +84,46 @@ curl -fsSL https://raw.githubusercontent.com/macker-io/macker/main/scripts/insta
 
 CLI 的 `macker` **不要**链进 `Macker.app` 才工作。
 
-## 签名
+### Desktop App DMG（已落地）
+
+`VERSION=0.1.0 make app-dist` 调用 `scripts/package-app.sh dist` 打出 `dist/Macker.app`、`dist/Macker-VERSION-darwin-arm64.dmg` 并更新 `dist/SHA256SUMS`：
+
+```
+Macker.app/Contents/
+  MacOS/Macker
+  Helpers/mackerd, macker, macker-helper, compose-tools/, k3s-tools/
+  Resources/runtime/               # vmlinux, vmlinux-k3s (CI), initfs.ext4, RuntimePin.json
+  Resources/VERSION, LICENSE, *-NOTICE, *-LICENSE
+```
+
+签名顺序由内到外：`Contents/Frameworks`（如有）→ `Contents/Helpers`（仅 `mackerd` 带 `Daemon.entitlements`，其余带 hardened runtime）→ `Macker.app` → `Macker-*.dmg`。
+
+## 签名与公证
 
 `mackerd` 需要 `com.apple.security.virtualization`（见 `Sources/Daemon/Daemon.entitlements`）。`com.apple.vm.networking` 不要声明：ad-hoc 会 SIGKILL。
 
-预览分发：
+分发流程：
 
-- **从源码**：`make run` / `make dist`，ad-hoc 签名。见 [develop.md](develop.md)。
-- **预编译 CLI**：`v*` tag 触发 `.github/workflows/release-macos.yml`：Developer ID 签 `libexec/macker`（hardened runtime + timestamp），`notarytool` 提交 zip（**不能 staple tar.gz / 裸 Mach-O**，Gatekeeper 按 cdhash 在线查票）。用户用 `scripts/install.sh` 拉同一份 tarball。环境变量名和 mediaforge 一致。
-- **App**：以后再公证。不要挡 CLI 预览。
+- **从源码**：`make run` / `make dist` / `make app-dist`，默认 ad-hoc 签名。见 [develop.md](develop.md)。
+- **预编译 CLI + Desktop App**：`v*` tag 触发 `.github/workflows/release-macos.yml`：
+  - CLI：`scripts/package-cli.sh` + `scripts/notarize-cli.sh`（Developer ID 签 `libexec/macker`，`notarytool` 提交 zip；tar.gz 不能 staple，Gatekeeper 按 cdhash 在线查票）。
+  - Desktop App：`scripts/package-app.sh` + `scripts/notarize-app.sh`（先公证并 `stapler staple` `Macker.app`，再打 `.dmg`、签名、公证并 `stapler staple` `.dmg`，支持离线过 Gatekeeper）。
 
-本地发版（证书已在钥匙串）：
+本地发版（证书已在钥匙串，环境变量与 MetriX / CI 一致）：
 
 ```bash
 CERT_NAME='Developer ID Application: …' \
 APPLE_ID=… APPLE_TEAM_ID=… APPLE_APP_SPECIFIC_PASSWORD=… \
-NOTARIZE=1 VERSION=0.1.0-alpha.1 make dist
+NOTARIZE=1 VERSION=0.1.0-alpha.1 make dist app-dist
+
+# 或单独指定版本 / 构建号 / 临时 keychain：
+CERT_NAME='Developer ID Application: …' \
+APPLE_ID=… APPLE_TEAM_ID=… APPLE_APP_SPECIFIC_PASSWORD=… \
+SIGNING_KEYCHAIN_PATH=/path/to/keychain-db \
+NOTARIZE=1 ./scripts/package-app.sh dist --version v0.1.0-alpha.1 --build-number 42
 ```
 
-CI secrets：`APPLE_CERTIFICATE_BASE64`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_CERT_NAME`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`；可选 `KEYCHAIN_PASSWORD`。
+CI secrets：`APPLE_CERTIFICATE_BASE64`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_CERT_NAME`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`；可选 `KEYCHAIN_PASSWORD`、`NOTARIZE_TIMEOUT`（默认 `15m`）、`BUILD_NUMBER`（默认 `git rev-list --count HEAD`）。
 
 ## 不采用的做法
 

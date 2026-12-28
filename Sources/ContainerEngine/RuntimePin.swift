@@ -61,14 +61,18 @@ public struct RuntimePin: Sendable, Codable, Equatable {
     }
 
     public static var jsonURL: URL? {
-        if let bundled = Bundle.module.url(forResource: "RuntimePin", withExtension: "json") {
-            return bundled
-        }
-        for directory in bundledRuntimeDirectories() + [checkoutRuntimeDirectory] {
+        for directory in bundledRuntimeDirectories() {
             let candidate = directory.appendingPathComponent("RuntimePin.json")
             if FileManager.default.fileExists(atPath: candidate.path) {
                 return candidate
             }
+        }
+        if let bundled = Bundle.module.url(forResource: "RuntimePin", withExtension: "json") {
+            return bundled
+        }
+        let checkout = checkoutRuntimeDirectory.appendingPathComponent("RuntimePin.json")
+        if FileManager.default.fileExists(atPath: checkout.path) {
+            return checkout
         }
         let nextToSource = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

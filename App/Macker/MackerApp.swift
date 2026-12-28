@@ -70,12 +70,14 @@ private struct ManagerWindow: View {
 
 private final class DesktopAppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: DesktopStatusMenu?
+    private weak var model: DesktopModel?
 
     func configureStatusMenu(
         model: DesktopModel,
         openManager: @escaping () -> Void,
         openSettings: @escaping () -> Void
     ) {
+        self.model = model
         if let statusMenu {
             statusMenu.openManager = openManager
             statusMenu.openSettings = openSettings
@@ -88,4 +90,8 @@ private final class DesktopAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.stopBundledDaemon()
+    }
 }

@@ -106,6 +106,8 @@ final class DesktopModel {
     /// Live container Terminal sessions, keyed by container ID.
     let terminals = ContainerTerminalStore()
     @ObservationIgnored private let client: DesktopDaemonClient
+    @ObservationIgnored private let bundledDaemon = BundledDaemonController()
+    @ObservationIgnored private var didAttemptBundledDaemonStart = false
     @ObservationIgnored private var statusItem: NSStatusItem?
     @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
@@ -255,6 +257,42 @@ final class DesktopModel {
         }
     }
 
+    var canStartBundledDaemon: Bool {
+        client.socketSource == .applicationSupport && bundledDaemon.bundledBinaryURL != nil
+    }
+
+    var isManagingBundledDaemon: Bool {
+        bundledDaemon.isRunningManagedProcess
+    }
+
+    func startBundledDaemonAndRefresh() {
+        didAttemptBundledDaemonStart = false
+        refresh()
+    }
+
+    func stopBundledDaemon() {
+        bundledDaemon.stopIfManaged()
+    }
+
+    private func tryStartBundledDaemonAndProbe() async -> DesktopDaemonClient.Version? {
+        guard !didAttemptBundledDaemonStart, canStartBundledDaemon else { return nil }
+        didAttemptBundledDaemonStart = true
+        guard bundledDaemon.startIfNeeded(socketSource: client.socketSource) else { return nil }
+        connection = .connecting
+        for _ in 0..<40 {
+            if Task.isCancelled { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+            if Task.isCancelled { return nil }
+            if let version = try? await client.probeVersion() {
+                return version
+            }
+            if !bundledDaemon.isRunningManagedProcess {
+                return try? await client.probeVersion()
+            }
+        }
+        return nil
+    }
+
     func refresh(afterCurrent: Bool = false) {
         guard !isRefreshing else {
             if afterCurrent { refreshPending = true }
@@ -267,15 +305,20 @@ final class DesktopModel {
             let version: DesktopDaemonClient.Version
             do {
                 version = try await client.probeVersion()
-            } catch {
+            } catch let initialError {
                 guard !Task.isCancelled, let self else { return }
-                daemonPlatform = nil
-                connection = .disconnected(reason: error.localizedDescription)
-                if !kubernetesMutating {
-                    kubernetesPhase = .offline
-                    stopKubernetesPolling()
+                if let startedVersion = await self.tryStartBundledDaemonAndProbe() {
+                    version = startedVersion
+                } else {
+                    guard !Task.isCancelled else { return }
+                    daemonPlatform = nil
+                    connection = .disconnected(reason: initialError.localizedDescription)
+                    if !kubernetesMutating {
+                        kubernetesPhase = .offline
+                        stopKubernetesPolling()
+                    }
+                    return
                 }
-                return
             }
             guard !Task.isCancelled, let self else { return }
             daemonPlatform = version.runtimePlatform

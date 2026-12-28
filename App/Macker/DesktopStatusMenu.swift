@@ -38,6 +38,9 @@ final class DesktopStatusMenu: NSObject, NSMenuDelegate {
                 }
             }
         }
+        if !model.connection.isConnected && model.canStartBundledDaemon {
+            add("Start Macker Daemon", action: #selector(startDaemon), enabled: !model.isRefreshing)
+        }
         add("Refresh Resources", action: #selector(refresh), enabled: !model.isRefreshing)
         menu.addItem(.separator())
         add("Settings…", action: #selector(showSettings(_:)))
@@ -74,6 +77,8 @@ final class DesktopStatusMenu: NSObject, NSMenuDelegate {
         NSApp.activate()
         model.refresh()
     }
+
+    @objc private func startDaemon() { model.startBundledDaemonAndRefresh() }
 
     @objc private func refresh() { model.refresh() }
 

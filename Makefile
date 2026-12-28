@@ -1,7 +1,8 @@
-.PHONY: help app macker compose-tools kubectl-tools helper sign run fetch-runtime reset cli dist install bundle pkg check sync-runtime sync-runtime-latest test smoke
+.PHONY: help app macker compose-tools kubectl-tools helper sign run fetch-runtime reset cli dist install app-bundle app-dmg app-dist bundle pkg check sync-runtime sync-runtime-latest test smoke
 
 # VERSION=1.2.3 make dist
 # CERT_NAME='Developer ID Application: …' NOTARIZE=1 VERSION=1.2.3 make dist
+# CERT_NAME='Developer ID Application: …' NOTARIZE=1 VERSION=1.2.3 make app-dist
 # VERSION=1.2.3 make pkg
 # make sync-runtime ARGS='containerization 0.42.0'
 # make sync-runtime ARGS='kata 3.28.0'
@@ -20,7 +21,11 @@ help:
 	@echo "dist                  CLI prefix + tarball + SHA256SUMS"
 	@echo "                       CERT_NAME + NOTARIZE=1: Developer ID + notarytool"
 	@echo "install               copy dist/cli to PREFIX ($(PREFIX))"
-	@echo "bundle                release .app in dist/ (VERSION=... optional)"
+	@echo "app-bundle            release self-contained dist/Macker.app"
+	@echo "app-dmg               create dist/Macker-VERSION-darwin-arm64.dmg"
+	@echo "app-dist              self-contained Macker.app + DMG + SHA256SUMS"
+	@echo "                       CERT_NAME + NOTARIZE=1: Developer ID + notarytool + staple"
+	@echo "bundle                legacy headless dist/MackerDaemon.app"
 	@echo "pkg                   release .app + dist/MackerDaemon.pkg"
 	@echo "check                 fail if RuntimePin and the submodule tag differ"
 	@echo "sync-runtime          show or apply pins (ARGS='containerization 0.42.0')"
@@ -64,6 +69,15 @@ dist: cli
 
 install: cli
 	PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" ./scripts/package-cli.sh install
+
+app-bundle:
+	./scripts/package-app.sh app
+
+app-dmg:
+	./scripts/package-app.sh dmg
+
+app-dist:
+	./scripts/package-app.sh dist
 
 bundle:
 	./scripts/package.sh

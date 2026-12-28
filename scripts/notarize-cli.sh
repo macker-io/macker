@@ -51,10 +51,6 @@ rm -f "$ZIP"
 ditto -c -k "$LIBEXEC" "$ZIP"
 
 echo "notarytool submit $ZIP (identity $identity)"
-xcrun notarytool submit "$ZIP" \
-  --apple-id "$APPLE_ID" \
-  --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-  --team-id "$APPLE_TEAM_ID" \
-  --wait
+notarize_submit "$ZIP"
 rm -f "$ZIP"
 echo "notarized libexec/macker ($VERSION)"
