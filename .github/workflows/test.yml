@@ -1,9 +1,15 @@
 name: Test
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths:
+      - "Package.swift"
+      - "Package.resolved"
+      - "Sources/**"
+      - "ClientTransport/**"
+      - "Tests/**"
+      - "scripts/**"
+  workflow_dispatch:
 
 concurrency:
   group: test-${{ github.workflow }}-${{ github.ref }}

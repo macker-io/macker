@@ -35,7 +35,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Restore cached K3s guest kernel
+        id: k3s-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/k3s-kernel
+          key: k3s-kernel-${{ hashFiles('Sources/ContainerEngine/RuntimePin.json', 'scripts/build-k3s-kernel-linux.sh') }}
+
       - name: Build K3s guest kernel
+        if: steps.k3s-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential flex libelf-dev libssl-dev xz-utils

@@ -11,18 +11,7 @@ cd "$DAEMON_ROOT"
 
 TARGET="${1:-$DAEMON_ROOT/dist/Macker.app}"
 
-if [ -z "${APPLE_ID:-}" ]; then
-  echo "missing required environment variable: APPLE_ID" >&2
-  exit 1
-fi
-if [ -z "${APPLE_TEAM_ID:-}" ]; then
-  echo "missing required environment variable: APPLE_TEAM_ID" >&2
-  exit 1
-fi
-if [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
-  echo "missing required environment variable: APPLE_APP_SPECIFIC_PASSWORD" >&2
-  exit 1
-fi
+require_notary_auth
 
 identity="$(sign_identity)"
 if [ "$identity" = "-" ]; then

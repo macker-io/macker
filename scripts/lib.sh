@@ -77,23 +77,43 @@ sign_bin() {
   codesign "$@" "$bin"
 }
 
+require_notary_auth() {
+  if [ -n "${NOTARY_PROFILE:-}" ]; then
+    return 0
+  fi
+  if [ -z "${APPLE_ID:-}" ]; then
+    echo "missing required environment variable: APPLE_ID (or set NOTARY_PROFILE)" >&2
+    exit 1
+  fi
+  if [ -z "${APPLE_TEAM_ID:-}" ]; then
+    echo "missing required environment variable: APPLE_TEAM_ID (or set NOTARY_PROFILE)" >&2
+    exit 1
+  fi
+  if [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+    echo "missing required environment variable: APPLE_APP_SPECIFIC_PASSWORD (or set NOTARY_PROFILE)" >&2
+    exit 1
+  fi
+}
+
+_notarytool() {
+  if [ -n "${NOTARY_PROFILE:-}" ]; then
+    xcrun notarytool "$@" --keychain-profile "$NOTARY_PROFILE"
+  else
+    xcrun notarytool "$@" \
+      --apple-id "$APPLE_ID" \
+      --team-id "$APPLE_TEAM_ID" \
+      --password "$APPLE_APP_SPECIFIC_PASSWORD"
+  fi
+}
+
 # Submit an archive/DMG to Apple notarization, wait with timeout, and dump logs on failure.
 notarize_submit() {
   artifact="$1"
   timeout="${NOTARIZE_TIMEOUT:-15m}"
-  submission="$(xcrun notarytool submit "$artifact" \
-    --apple-id "$APPLE_ID" \
-    --team-id "$APPLE_TEAM_ID" \
-    --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-    --output-format json)"
+  submission="$(_notarytool submit "$artifact" --output-format json)"
   submission_id="$(printf '%s' "$submission" | plutil -extract id raw -o - -)"
   echo "notarization submission: $submission_id (waiting up to $timeout)"
-  if ! result="$(xcrun notarytool wait "$submission_id" \
-    --apple-id "$APPLE_ID" \
-    --team-id "$APPLE_TEAM_ID" \
-    --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-    --timeout "$timeout" \
-    --output-format json)"; then
+  if ! result="$(_notarytool wait "$submission_id" --timeout "$timeout" --output-format json)"; then
     echo "could not get a final notarization result for $submission_id" >&2
     exit 1
   fi
@@ -101,10 +121,7 @@ notarize_submit() {
   if [ "$status" != "Accepted" ]; then
     echo "notarization status for $submission_id: $status" >&2
     if [ "$status" != "In Progress" ]; then
-      xcrun notarytool log "$submission_id" \
-        --apple-id "$APPLE_ID" \
-        --team-id "$APPLE_TEAM_ID" \
-        --password "$APPLE_APP_SPECIFIC_PASSWORD" >&2 || true
+      _notarytool log "$submission_id" >&2 || true
     fi
     exit 1
   fi

@@ -17,18 +17,7 @@ LIBEXEC="$PREFIX_ROOT/libexec/macker"
 VERSION="$(product_version)"
 ZIP="$DAEMON_ROOT/dist/macker-${VERSION}-darwin-arm64-notarize.zip"
 
-if [ -z "${APPLE_ID:-}" ]; then
-  echo "missing required environment variable: APPLE_ID" >&2
-  exit 1
-fi
-if [ -z "${APPLE_TEAM_ID:-}" ]; then
-  echo "missing required environment variable: APPLE_TEAM_ID" >&2
-  exit 1
-fi
-if [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
-  echo "missing required environment variable: APPLE_APP_SPECIFIC_PASSWORD" >&2
-  exit 1
-fi
+require_notary_auth
 
 if [ ! -x "$LIBEXEC/mackerd" ]; then
   echo "CLI prefix missing; run: ./scripts/package-cli.sh prefix" >&2
