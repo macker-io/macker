@@ -237,70 +237,98 @@ struct ContentView: View {
                 await model.loadContainerHostname(id)
             }
             .toolbar {
-                if showsContainerTabs {
-                    ToolbarItem(placement: .primaryAction) {
-                        detailPicker(ContainerDetailTab.allCases, selection: $containerDetailTab)
-                    }
-                } else if showsVolumeTabs {
-                    ToolbarItem(placement: .primaryAction) {
-                        detailPicker(VolumeDetailTab.allCases, selection: $volumeDetailTab)
-                    }
-                } else {
-                    ToolbarItem(placement: .primaryAction) {
-                        Text("Details")
-                            .font(.headline)
-                            .padding(.leading, 10)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-
-                if image != nil || showsContainerTabs || showsVolumeTabs || (kind == .networks && row != nil) {
+                detailLeadingToolbarItem(showsContainerTabs: showsContainerTabs, showsVolumeTabs: showsVolumeTabs)
+                if hasDetailAction(kind: kind, image: image, row: row, showsVolumeTabs: showsVolumeTabs) || showsContainerTabs || showsVolumeTabs {
                     ToolbarSpacer(.flexible, placement: .primaryAction)
                 }
-
-                if let image {
+                if hasDetailAction(kind: kind, image: image, row: row, showsVolumeTabs: showsVolumeTabs) {
                     ToolbarItem(placement: .primaryAction) {
-                        Menu("Image Actions", systemImage: "ellipsis.circle") {
-                            ImageResourceActions(image: image, model: model, deletion: $imageDeletion)
-                        }
-                        .help("Actions for the selected image")
-                    }
-                } else if kind == .containers, let row {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("Container Actions", systemImage: "ellipsis.circle") {
-                            ContainerResourceActions(row: row, model: model, deletion: $containerDeletion)
-                        }
-                        .help("Actions for the selected container")
-                    }
-                } else if kind == .networks, let row {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("Network Actions", systemImage: "ellipsis.circle") {
-                            Button("Copy Name") { copyResourceValue(row.name) }
-                            Button("Copy Network ID") { copyResourceValue(row.id) }
-                            Divider()
-                            Button("Delete…", role: .destructive) { networkDeletion = row }
-                                .disabled(!model.canModifyResources || row.isBuiltInNetwork)
-                        }
-                        .help("Actions for the selected network")
-                    }
-                } else if showsVolumeTabs, let row {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("Volume Actions", systemImage: "ellipsis.circle") {
-                            Button("Copy Name") { copyResourceValue(row.name) }
-                            Button("Copy Mount Point") { copyResourceValue(row.tertiary) }
-                            Divider()
-                            Button("Export…") { exportVolume(row) }
-                                .disabled(!model.canModifyResources || row.volumeInfo?.isInUse != false)
-                            Button("Clone…") { volumeToClone = row }
-                                .disabled(!model.canModifyResources || row.volumeInfo?.isInUse != false)
-                            Divider()
-                            Button("Delete…", role: .destructive) { volumeDeletion = row }
-                                .disabled(!model.canModifyResources || row.volumeInfo?.isInUse != false)
-                        }
-                        .help("Actions for the selected volume")
+                        detailActionMenu(kind: kind, image: image, row: row, showsVolumeTabs: showsVolumeTabs)
                     }
                 }
             }
+    }
+
+    private func hasDetailAction(
+        kind: ResourceKind,
+        image: ImageRow?,
+        row: ResourceRow?,
+        showsVolumeTabs: Bool
+    ) -> Bool {
+        image != nil || (kind == .containers && row != nil) || (kind == .networks && row != nil) || (showsVolumeTabs && row != nil)
+    }
+
+    @ToolbarContentBuilder
+    private func detailLeadingToolbarItem(showsContainerTabs: Bool, showsVolumeTabs: Bool) -> some ToolbarContent {
+        if showsContainerTabs {
+            ToolbarItem(placement: .primaryAction) {
+                detailPicker(ContainerDetailTab.allCases, selection: $containerDetailTab)
+            }
+        } else if showsVolumeTabs {
+            ToolbarItem(placement: .primaryAction) {
+                detailPicker(VolumeDetailTab.allCases, selection: $volumeDetailTab)
+            }
+        } else {
+            ToolbarItem(placement: .primaryAction) {
+                Text("Details")
+                    .font(.headline)
+                    .padding(.leading, 10)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+    }
+
+    @ViewBuilder
+    private func detailActionMenu(
+        kind: ResourceKind,
+        image: ImageRow?,
+        row: ResourceRow?,
+        showsVolumeTabs: Bool
+    ) -> some View {
+        if let image {
+            Menu("Image Actions", systemImage: "ellipsis.circle") {
+                ImageResourceActions(image: image, model: model, deletion: $imageDeletion)
+            }
+            .help("Actions for the selected image")
+        } else if kind == .containers, let row {
+            Menu("Container Actions", systemImage: "ellipsis.circle") {
+                ContainerResourceActions(row: row, model: model, deletion: $containerDeletion)
+            }
+            .help("Actions for the selected container")
+        } else if kind == .networks, let row {
+            networkActionsMenu(for: row)
+        } else if showsVolumeTabs, let row {
+            volumeActionsMenu(for: row)
+        }
+    }
+
+    private func networkActionsMenu(for row: ResourceRow) -> some View {
+        Menu("Network Actions", systemImage: "ellipsis.circle") {
+            Button("Copy Name") { copyResourceValue(row.name) }
+            Button("Copy Network ID") { copyResourceValue(row.id) }
+            Divider()
+            Button("Delete…", role: .destructive) { networkDeletion = row }
+                .disabled(!model.canModifyResources || row.isBuiltInNetwork)
+        }
+        .help("Actions for the selected network")
+    }
+
+    private func volumeActionsMenu(for row: ResourceRow) -> some View {
+        let inUse = row.volumeInfo?.isInUse != false
+        let disabled = !model.canModifyResources || inUse
+        return Menu("Volume Actions", systemImage: "ellipsis.circle") {
+            Button("Copy Name") { copyResourceValue(row.name) }
+            Button("Copy Mount Point") { copyResourceValue(row.tertiary) }
+            Divider()
+            Button("Export…") { exportVolume(row) }
+                .disabled(disabled)
+            Button("Clone…") { volumeToClone = row }
+                .disabled(disabled)
+            Divider()
+            Button("Delete…", role: .destructive) { volumeDeletion = row }
+                .disabled(disabled)
+        }
+        .help("Actions for the selected volume")
     }
 
     private func detailPicker<Tab: Hashable & RawRepresentable>(
